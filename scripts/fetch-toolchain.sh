@@ -12,6 +12,7 @@ TOOLCHAIN_MODE="${TOOLCHAIN_MODE:-release}"
 TOOLCHAIN_REPO="${TOOLCHAIN_REPO:-${GITHUB_REPOSITORY:-owngoal-dev/xcodebuild-linux-action-arm64}}"
 TOOLCHAIN_TAG="${TOOLCHAIN_TAG:-toolchain-v1}"
 TOOLCHAIN_ASSET="${TOOLCHAIN_ASSET:-xcode-27.0-ios27.1-trimmed.tar.zst}"
+TOOLCHAIN_EXTRAS_ASSET="${TOOLCHAIN_EXTRAS_ASSET-xcode-27.0-extras.tar.zst}"
 
 if [ "$TOOLCHAIN_MODE" = "release" ]; then
   echo "[fetch-toolchain] streaming ${TOOLCHAIN_ASSET} from ${TOOLCHAIN_REPO}@${TOOLCHAIN_TAG} into ${ROOT}..."
@@ -21,6 +22,15 @@ if [ "$TOOLCHAIN_MODE" = "release" ]; then
     --output - \
     | zstd -d -T0 \
     | tar -xf - -C "$ROOT"
+  if [ -n "$TOOLCHAIN_EXTRAS_ASSET" ]; then
+    echo "[fetch-toolchain] streaming companion extras ${TOOLCHAIN_EXTRAS_ASSET} (Icon Composer / MetalToolchain)..."
+    gh release download "$TOOLCHAIN_TAG" \
+      --repo "$TOOLCHAIN_REPO" \
+      --pattern "$TOOLCHAIN_EXTRAS_ASSET" \
+      --output - \
+      | zstd -d -T0 \
+      | tar -xf - -C "$ROOT"
+  fi
 elif [ "$TOOLCHAIN_MODE" = "url" ]; then
   : "${TOOLCHAIN_URL:?set TOOLCHAIN_URL when TOOLCHAIN_MODE=url}"
   echo "[fetch-toolchain] streaming toolchain archive from URL into ${ROOT}..."

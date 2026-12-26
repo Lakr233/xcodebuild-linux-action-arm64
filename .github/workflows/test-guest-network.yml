@@ -38,75 +38,81 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cat << 'SCRIPT' > "${{ steps.xcode.outputs.root }}/work/net-smoke.sh"
+          #!/bin/bash
+          set -euo pipefail
+
+          echo "=== [0] Network state (ifconfig en0 / resolv.conf / scutil --dns) ==="
+          ifconfig en0 || true
+          cat /var/run/resolv.conf 2>/dev/null || true
+          scutil --dns | head -n 30 || true
+
+          echo "=== [1/5] macOS curl HTTPS ==="
+          curl -fsSL https://api.github.com/zen
+          echo ""
+
+          echo "=== [2/5] macOS python3 urllib HTTPS ==="
+          python3 -c 'import urllib.request; print(urllib.request.urlopen("https://api.github.com/zen", timeout=15).read().decode())'
+
+          echo "=== [3/5] macOS git clone HTTPS ==="
+          rm -rf /tmp/net-git-test
+          git clone --depth 1 https://github.com/apple/swift-argument-parser.git /tmp/net-git-test
+          git -C /tmp/net-git-test log -1 --oneline
+
+          echo "=== [4/5] Apple Foundation URLSession (Network.framework + trustd) ==="
+          cat << 'SWIFT' > /tmp/urlsession-check.swift
+          import Foundation
+          let sem = DispatchSemaphore(value: 0)
+          var ok = false
+          let url = URL(string: "https://api.github.com/zen")!
+          URLSession.shared.dataTask(with: url) { data, resp, err in
+            if let err = err {
+              fputs("URLSession error: \(err)\n", stderr)
+            } else if let http = resp as? HTTPURLResponse, let data = data,
+                      let text = String(data: data, encoding: .utf8) {
+              print("URLSession HTTP \(http.statusCode): \(text)")
+              ok = (http.statusCode == 200 && !text.isEmpty)
+            }
+            sem.signal()
+          }.resume()
+          _ = sem.wait(timeout: .now() + 20)
+          exit(ok ? 0 : 1)
+          SWIFT
+          xcrun --sdk macosx swiftc /tmp/urlsession-check.swift -o /tmp/urlsession-check
+          /tmp/urlsession-check
+
+          echo "=== [5/5] Online swift run (pulling SwiftPM dep from GitHub inside guest) ==="
+          rm -rf /tmp/spm-online-test
+          mkdir -p /tmp/spm-online-test/Sources/Demo
+          cat << 'PKG' > /tmp/spm-online-test/Package.swift
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(
+            name: "Demo",
+            dependencies: [
+              .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
+            ],
+            targets: [
+              .executableTarget(
+                name: "Demo",
+                dependencies: [.product(name: "ArgumentParser", package: "swift-argument-parser")]
+              ),
+            ]
+          )
+          PKG
+          cat << 'MAIN' > /tmp/spm-online-test/Sources/Demo/main.swift
+          import ArgumentParser
+          struct Demo: ParsableCommand {
+            func run() { print("SPM_ONLINE_OK") }
+          }
+          Demo.main()
+          MAIN
+          swift run --package-path /tmp/spm-online-test
+          SCRIPT
+          chmod +x "${{ steps.xcode.outputs.root }}/work/net-smoke.sh"
+
           "${{ steps.xcode.outputs.runner }}" \
             --root "${{ steps.xcode.outputs.root }}" \
             --ikernel "${{ steps.xcode.outputs.ikernel }}" \
             --timeout 600 \
-            -- /bin/bash -euo pipefail -c '
-              echo "=== [0] Network state (ifconfig en0 / resolv.conf / scutil --dns) ==="
-              ifconfig en0 || true
-              cat /var/run/resolv.conf 2>/dev/null || true
-              scutil --dns | head -n 30 || true
-
-              echo "=== [1/5] macOS curl HTTPS ==="
-              curl -fsSL https://api.github.com/zen
-              echo ""
-
-              echo "=== [2/5] macOS python3 urllib HTTPS ==="
-              python3 -c "import urllib.request; print(urllib.request.urlopen(\"https://api.github.com/zen\", timeout=15).read().decode())"
-
-              echo "=== [3/5] macOS git clone HTTPS ==="
-              rm -rf /tmp/net-git-test
-              git clone --depth 1 https://github.com/apple/swift-argument-parser.git /tmp/net-git-test
-              git -C /tmp/net-git-test log -1 --oneline
-
-              echo "=== [4/5] Apple Foundation URLSession (Network.framework + trustd) ==="
-              cat << "SWIFT" > /tmp/urlsession-check.swift
-              import Foundation
-              let sem = DispatchSemaphore(value: 0)
-              var ok = false
-              let url = URL(string: "https://api.github.com/zen")!
-              URLSession.shared.dataTask(with: url) { data, resp, err in
-                if let err = err {
-                  fputs("URLSession error: \(err)\n", stderr)
-                } else if let http = resp as? HTTPURLResponse, let data = data,
-                          let text = String(data: data, encoding: .utf8) {
-                  print("URLSession HTTP \(http.statusCode): \(text)")
-                  ok = (http.statusCode == 200 && !text.isEmpty)
-                }
-                sem.signal()
-              }.resume()
-              _ = sem.wait(timeout: .now() + 20)
-              exit(ok ? 0 : 1)
-              SWIFT
-              xcrun --sdk macosx swiftc /tmp/urlsession-check.swift -o /tmp/urlsession-check
-              /tmp/urlsession-check
-
-              echo "=== [5/5] Online swift package resolve (zero host pre-fetch) ==="
-              rm -rf /tmp/spm-online-test
-              mkdir -p /tmp/spm-online-test/Sources/Demo
-              cat << "PKG" > /tmp/spm-online-test/Package.swift
-              // swift-tools-version: 5.9
-              import PackageDescription
-              let package = Package(
-                name: "Demo",
-                dependencies: [
-                  .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
-                ],
-                targets: [
-                  .executableTarget(
-                    name: "Demo",
-                    dependencies: [.product(name: "ArgumentParser", package: "swift-argument-parser")]
-                  ),
-                ]
-              )
-              PKG
-              cat << "MAIN" > /tmp/spm-online-test/Sources/Demo/main.swift
-              import ArgumentParser
-              struct Demo: ParsableCommand {
-                func run() { print("SPM_ONLINE_OK") }
-              }
-              Demo.main()
-              MAIN
-              swift run --package-path /tmp/spm-online-test
-            '
+            -- /bin/bash /work/net-smoke.sh

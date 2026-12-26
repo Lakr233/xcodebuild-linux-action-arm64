@@ -43,6 +43,10 @@ inputs:
     description: "Release asset filename when toolchain-mode=release."
     required: false
     default: "xcode-27.0-ios27.1-trimmed.tar.zst"
+  toolchain-extras-asset:
+    description: "Optional companion Release asset providing Icon Composer.app (icontool) + arm64 Metal.xctoolchain (set empty string to skip)."
+    required: false
+    default: "xcode-27.0-extras.tar.zst"
   toolchain-url:
     description: "Direct HTTPS URL to a trimmed Xcode .tar.zst archive when toolchain-mode=url."
     required: false
@@ -136,6 +140,7 @@ runs:
         TOOLCHAIN_REPO: ${{ inputs.toolchain-repo }}
         TOOLCHAIN_TAG: ${{ inputs.toolchain-tag }}
         TOOLCHAIN_ASSET: ${{ inputs.toolchain-asset }}
+        TOOLCHAIN_EXTRAS_ASSET: ${{ inputs.toolchain-extras-asset }}
         TOOLCHAIN_URL: ${{ inputs.toolchain-url }}
         XCFETCH_COOKIES_B64: ${{ inputs.xcfetch-cookies-b64 }}
         XCODE_VERSION: ${{ inputs.xcode-version }}
