@@ -1,0 +1,49 @@
+name: Reusable ARM64 Linux xcodebuild
+
+on:
+  workflow_call:
+    inputs:
+      command:
+        description: "Shell command (e.g. xcodebuild ...) to execute inside the macOS guest at /work/workspace."
+        required: true
+        type: string
+      runner:
+        description: "ARM64 Linux runner label (e.g. ubuntu-24.04-arm or a larger ARM64 runner)."
+        required: false
+        default: "ubuntu-24.04-arm"
+        type: string
+      toolchain-mode:
+        description: "Toolchain source: release | url | xcfetch"
+        required: false
+        default: "release"
+        type: string
+      toolchain-url:
+        description: "Direct URL to a trimmed Xcode .tar.zst when toolchain-mode=url."
+        required: false
+        default: ""
+        type: string
+      timeout-minutes:
+        description: "Job timeout in minutes."
+        required: false
+        default: 45
+        type: number
+    secrets:
+      XCFETCH_COOKIES_B64:
+        description: "Optional base64-encoded xcfetch cookies.json when toolchain-mode=xcfetch."
+        required: false
+
+jobs:
+  xcodebuild:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@v4
+
+      - name: Setup Apple Xcode on ARM64 Linux & run command
+        uses: Lakr233/xcodebuild-linux-action-arm64@main
+        with:
+          toolchain-mode: ${{ inputs.toolchain-mode }}
+          toolchain-url: ${{ inputs.toolchain-url }}
+          xcfetch-cookies-b64: ${{ secrets.XCFETCH_COOKIES_B64 }}
+          command: ${{ inputs.command }}

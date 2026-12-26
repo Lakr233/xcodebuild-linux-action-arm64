@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Fetch and stage trimmed Xcode 27.0 + iPhoneOS 27.1 SDK + first-launch PrivateFrameworks into macOS rootfs.
+# Supports three modes:
+#   TOOLCHAIN_MODE=release (default): streams GitHub Release asset directly into $ROOT (zero extra disk).
+#   TOOLCHAIN_MODE=url: streams a direct HTTPS .tar.zst archive ($TOOLCHAIN_URL) into $ROOT.
+#   TOOLCHAIN_MODE=xcfetch: uses lbr77/xcfetch + saagarjha/unxip to pull official Xcode.xip from Apple CDN.
+set -euo pipefail
+
+ROOT="${1:?usage: fetch-toolchain.sh <macos_root> <ikernel_bin>}"
+IKERNEL="${2:?usage: fetch-toolchain.sh <macos_root> <ikernel_bin>}"
+TOOLCHAIN_MODE="${TOOLCHAIN_MODE:-release}"
+TOOLCHAIN_REPO="${TOOLCHAIN_REPO:-${GITHUB_REPOSITORY:-Lakr233/xcodebuild-linux-action-arm64}}"
+TOOLCHAIN_TAG="${TOOLCHAIN_TAG:-toolchain-v1}"
+TOOLCHAIN_ASSET="${TOOLCHAIN_ASSET:-xcode-27.0-ios27.1-trimmed.tar.zst}"
+
+if [ "$TOOLCHAIN_MODE" = "release" ]; then
+  echo "[fetch-toolchain] streaming ${TOOLCHAIN_ASSET} from ${TOOLCHAIN_REPO}@${TOOLCHAIN_TAG} into ${ROOT}..."
+  gh release download "$TOOLCHAIN_TAG" \
+    --repo "$TOOLCHAIN_REPO" \
+    --pattern "$TOOLCHAIN_ASSET" \
+    --output - \
+    | zstd -d -T0 \
+    | tar -xf - -C "$ROOT"
+elif [ "$TOOLCHAIN_MODE" = "url" ]; then
+  : "${TOOLCHAIN_URL:?set TOOLCHAIN_URL when TOOLCHAIN_MODE=url}"
+  echo "[fetch-toolchain] streaming toolchain archive from URL into ${ROOT}..."
+  curl -fsSL "$TOOLCHAIN_URL" \
+    | zstd -d -T0 \
+    | tar -xf - -C "$ROOT"
+elif [ "$TOOLCHAIN_MODE" = "xcfetch" ]; then
+  : "${XCFETCH_COOKIES_B64:?set XCFETCH_COOKIES_B64 when TOOLCHAIN_MODE=xcfetch}"
+  : "${XCODE_VERSION:=Xcode 27.0}"
+  mkdir -p "${HOME}/.config/xcfetch" /tmp/xcfetch-work
+  printf '%s' "$XCFETCH_COOKIES_B64" | base64 -d > "${HOME}/.config/xcfetch/cookies.json"
+  chmod 600 "${HOME}/.config/xcfetch/cookies.json"
+  go install github.com/lbr77/xcfetch@latest
+  xcfetch xcode download "$XCODE_VERSION" --out /tmp/xcfetch-work
+  XIP="$(find /tmp/xcfetch-work -maxdepth 1 -name '*.xip' | head -n1)"
+  git clone --depth 1 https://github.com/saagarjha/unxip /tmp/xcfetch-work/unxip
+  (cd /tmp/xcfetch-work/unxip && go build -o /tmp/xcfetch-work/unxip-bin .)
+  (cd "$ROOT/Applications" && /tmp/xcfetch-work/unxip-bin "$XIP")
+  rm -rf /tmp/xcfetch-work
+else
+  echo "error: unknown TOOLCHAIN_MODE=$TOOLCHAIN_MODE" >&2
+  exit 2
+fi
+
+mkdir -p "$ROOT/private/var/db" "$ROOT/Library/Preferences" "$ROOT/var/root/Library/Preferences"
+ln -sfn /Applications/Xcode.app/Contents/Developer "$ROOT/private/var/db/xcode_select_link"
+
+echo "[fetch-toolchain] accepting Xcode license and verifying toolchain inside ikernel..."
+"$IKERNEL" --root "$ROOT" --panel-port 0 /bin/sh -c '
+set -e
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export HOME=/var/root
+/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -license accept || true
+/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang --version | head -n 2
+/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc --version | head -n 2
+echo "iPhoneOS SDK: $(/usr/bin/xcrun --sdk iphoneos --show-sdk-version)"
+/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -version
+'

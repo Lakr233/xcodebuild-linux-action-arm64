@@ -1,0 +1,153 @@
+name: Irisin xcodebuild on ARM64 Linux (iDroid)
+
+on:
+  workflow_dispatch:
+    inputs:
+      irisin_ref:
+        description: "Branch or tag of Lakr233/Irisin to build"
+        default: "main-4.0"
+        required: true
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-irisin-linux-arm64:
+    name: Build Irisin iOS (xcodebuild on ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+
+    env:
+      WORK_DIR: /mnt/idroid-work
+      IRISIN_REF: ${{ github.event.inputs.irisin_ref || 'main-4.0' }}
+
+    steps:
+      - name: Checkout demo repo
+        uses: actions/checkout@v4
+
+      - name: Inspect ARM64 Linux host & free runner disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          nproc
+          free -h
+          grep -m1 -E 'Features|model name' /proc/cpuinfo || true
+          echo "=== Disk before cleanup ==="
+          df -h / /mnt || df -h
+          # Free large preinstalled toolchains not needed for this build
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/.ghcup || true
+          # Pick the partition with the most free space
+          BEST_BASE="/tmp/idroid-work"
+          if df -k /mnt >/dev/null 2>&1; then
+            MNT_AVAIL="$(df -Pk /mnt | awk 'NR==2 {print $4}')"
+            ROOT_AVAIL="$(df -Pk / | awk 'NR==2 {print $4}')"
+            if [ "${MNT_AVAIL:-0}" -gt "${ROOT_AVAIL:-0}" ]; then
+              BEST_BASE="/mnt/idroid-work"
+            fi
+          fi
+          sudo mkdir -p "$BEST_BASE"
+          sudo chown "$(id -u):$(id -g)" "$BEST_BASE"
+          echo "WORK_DIR=$BEST_BASE" >> "$GITHUB_ENV"
+          echo "=== Disk after cleanup (selected WORK_DIR=$BEST_BASE) ==="
+          df -h "$BEST_BASE"
+
+      - name: Install Linux build prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            cmake ninja-build g++ zlib1g-dev zstd unzip curl python3 git
+
+      - name: Setup Node.js + pnpm for Irisin WebUI
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable corepack
+        run: corepack enable
+
+      - name: Build iDroid (ikernel + headless fwprep) & fetch macOS 27.2.1 rootfs
+        shell: bash
+        run: |
+          chmod +x scripts/*.sh scripts/*.py patches/*.py
+          ./scripts/setup-idroid-macos.sh "$WORK_DIR"
+          df -h "$WORK_DIR"
+
+      - name: Fetch trimmed Xcode 27.0 + iPhoneOS 27.1 SDK toolchain
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOLCHAIN_MODE: release
+          TOOLCHAIN_REPO: ${{ github.repository }}
+          TOOLCHAIN_TAG: toolchain-v1
+        run: |
+          ./scripts/fetch-toolchain.sh "$WORK_DIR/root" "$WORK_DIR/build-ikernel/ikernel"
+          df -h "$WORK_DIR"
+
+      - name: Fetch Irisin source, SwiftPM dependencies & build WebUI
+        shell: bash
+        run: |
+          python3 ./scripts/prepare-irisin-deps.py \
+            --root "$WORK_DIR/root" \
+            --ikernel "$WORK_DIR/build-ikernel/ikernel" \
+            --irisin-ref "$IRISIN_REF"
+          df -h "$WORK_DIR"
+
+      - name: Run xcodebuild (irisin-cli + Irisin Release arm64 iOS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          ./scripts/run-xcodebuild-linux.sh \
+            --root "$WORK_DIR/root" \
+            --ikernel "$WORK_DIR/build-ikernel/ikernel" \
+            --timeout 1500 \
+            -- /bin/sh -c '
+              set -eu
+              COMMON="
+                -workspace /work/Irisin/Irisin.xcworkspace
+                -configuration Release
+                -xcconfig /work/Irisin/Configuration/Size.xcconfig
+                -destination generic/platform=iOS
+                -derivedDataPath /work/dd
+                -clonedSourcePackagesDirPath /work/SourcePackages
+                -disableAutomaticPackageResolution
+                -skipPackageUpdates
+                -skipMacroValidation
+                -skipPackagePluginValidation
+                ARCHS=arm64
+                ONLY_ACTIVE_ARCH=YES
+                ENABLE_DEBUG_DYLIB=NO
+                CURRENT_PROJECT_VERSION=1
+                ENABLE_CODE_COVERAGE=NO
+                CODE_SIGNING_ALLOWED=NO
+                CODE_SIGNING_REQUIRED=NO
+                CODE_SIGN_IDENTITY=
+              "
+              echo "=== [1/2] Building scheme: irisin-cli ==="
+              xcodebuild $COMMON -scheme irisin-cli build
+              echo "=== [2/2] Building scheme: Irisin ==="
+              xcodebuild $COMMON -scheme Irisin build
+            '
+          T1="$(date +%s)"
+          echo "Total xcodebuild wall time: $((T1 - T0))s"
+
+      - name: Verify compiled iOS arm64 Mach-O artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$WORK_DIR/build-ikernel/ikernel" --root "$WORK_DIR/root" --panel-port 0 /bin/sh -c '
+            set -e
+            P=/work/dd/Build/Products/Release-iphoneos
+            ls -lh "$P/irisin.app/irisin" "$P/irisin.app/Assets.car" "$P/irisin.app/WebUI" "$P/irisind" "$P/irisin-install" "$P/irisin-cli"
+            file "$P/irisin.app/irisin" "$P/irisind" "$P/irisin-install" "$P/irisin-cli"
+            /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/otool -l "$P/irisin.app/irisin" | grep -A 5 LC_BUILD_VERSION
+          '
+          echo "=== Final disk usage ==="
+          df -h "$WORK_DIR"
+          du -sh "$WORK_DIR/root" "$WORK_DIR/root/Applications/Xcode.app" "$WORK_DIR/root/work/dd"
