@@ -1,0 +1,229 @@
+name: Sync Xcode Toolchain from MiniMillionaire/macos-image
+
+on:
+  schedule:
+    # Weekly on Monday at 04:00 UTC
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: "GHCR tag in minimillionaire/macos-golden-gate-slim-xcode (e.g. 27.3.1-xcode27.3, or 'auto' for latest stable)"
+        required: false
+        default: "auto"
+      force:
+        description: "Re-extract and overwrite release assets even if the same GHCR digest is already published"
+        required: false
+        type: boolean
+        default: false
+      smoke_test:
+        description: "Verify the published Xcode toolchain inside iDroid (xcodebuild + swiftc + metal + ictool)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Extract & Publish Xcode Toolchain (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    outputs:
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      xcode_asset: ${{ steps.resolve.outputs.xcode_asset }}
+      metal_asset: ${{ steps.resolve.outputs.metal_asset }}
+      published: ${{ steps.publish.outputs.published }}
+
+    steps:
+      - name: Checkout action repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space & install prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/.ghcup || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends zstd dmg2img curl ca-certificates gcc
+          df -h /
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Build tart-xcode-extract (with LZFSE bvxn decmpfs frame overhead fix)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd tools/tart-xcode-extract
+          go mod download github.com/blacktop/go-apfs
+          APFS_SRC="$(go list -m -f '{{.Dir}}' github.com/blacktop/go-apfs)"
+          rm -rf /tmp/go-apfs-patched
+          cp -R "$APFS_SRC" /tmp/go-apfs-patched
+          chmod -R u+w /tmp/go-apfs-patched
+          python3 - /tmp/go-apfs-patched/reader.go << 'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          assert "readerChunkSize+1" in s, "readerChunkSize+1 not found"
+          s = s.replace("readerChunkSize+1", "readerChunkSize+4096")
+          p.write_text(s)
+          print("Patched go-apfs reader.go: readerChunkSize+1 -> readerChunkSize+4096")
+          PY
+          go mod edit -replace=github.com/blacktop/go-apfs=/tmp/go-apfs-patched
+          CGO_ENABLED=1 go build -trimpath -o /tmp/tart-xcode-extract .
+          go mod edit -dropreplace=github.com/blacktop/go-apfs
+          ls -lh /tmp/tart-xcode-extract
+
+      - name: Resolve latest Xcode tag from MiniMillionaire GHCR
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.source_tag || 'auto' }}
+          INPUT_FORCE: ${{ github.event.inputs.force || 'false' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          INFO="$(/tmp/tart-xcode-extract --tag "$INPUT_TAG" --resolve-tag)"
+          echo "Resolved: $INFO"
+          TAG="$(echo "$INFO" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag"])')"
+          XVER="$(echo "$INFO" | python3 -c 'import json,sys; print(json.load(sys.stdin)["xcode_version"])')"
+          DIGEST="$(echo "$INFO" | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')"
+          REL_TAG="toolchain-xcode-${XVER}"
+          XCODE_ASSET="xcode-${XVER}-trimmed.tar.zst"
+          METAL_ASSET="xcode-${XVER}-metal.tar.zst"
+
+          echo "source_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "xcode_version=${XVER}" >> "$GITHUB_OUTPUT"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${REL_TAG}" >> "$GITHUB_OUTPUT"
+          echo "xcode_asset=${XCODE_ASSET}" >> "$GITHUB_OUTPUT"
+          echo "metal_asset=${METAL_ASSET}" >> "$GITHUB_OUTPUT"
+
+          SKIP="false"
+          if [ "$INPUT_FORCE" != "true" ]; then
+            EXISTING_BODY="$(gh release view "$REL_TAG" --repo "${{ github.repository }}" --json body --jq '.body' 2>/dev/null || true)"
+            if [ -n "$EXISTING_BODY" ] && echo "$EXISTING_BODY" | grep -qF "$DIGEST"; then
+              echo "Release ${REL_TAG} already matches digest ${DIGEST}; nothing to do."
+              SKIP="true"
+            fi
+          fi
+          echo "skip=${SKIP}" >> "$GITHUB_OUTPUT"
+
+      - name: Stream-extract trimmed Xcode + Icon Composer + PrivateFrameworks + MetalToolchain DMG
+        if: ${{ steps.resolve.outputs.skip != 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/xc-out /tmp/tart-cache
+          XCODE_OUT="/tmp/xc-out/${{ steps.resolve.outputs.xcode_asset }}"
+          METAL_DMG="/tmp/xc-out/metal.dmg"
+          METAL_IMG="/tmp/xc-out/metal.img"
+          METAL_OUT="/tmp/xc-out/${{ steps.resolve.outputs.metal_asset }}"
+
+          /tmp/tart-xcode-extract \
+            --tag "${{ steps.resolve.outputs.source_tag }}" \
+            --cache-dir /tmp/tart-cache \
+            --max-cache-chunks 70 \
+            --out-tar - \
+            --out-metal-dmg "$METAL_DMG" \
+            | zstd -9 -T0 -o "$XCODE_OUT"
+
+          rm -rf /tmp/tart-cache
+          ls -lh "$XCODE_OUT"
+          df -h /
+
+          if [ -s "$METAL_DMG" ]; then
+            echo "Converting MetalToolchain DMG -> raw APFS image via dmg2img..."
+            dmg2img "$METAL_DMG" "$METAL_IMG"
+            rm -f "$METAL_DMG"
+            /tmp/tart-xcode-extract \
+              --local-metal-img "$METAL_IMG" \
+              --out-tar - \
+              | zstd -9 -T0 -o "$METAL_OUT"
+            rm -f "$METAL_IMG"
+            ls -lh "$METAL_OUT"
+          else
+            echo "No MetalToolchain DMG found in source image."
+          fi
+
+          # Audit tar ownership: 100% root/wheel (zero PII)
+          for f in "$XCODE_OUT" "$METAL_OUT"; do
+            [ -f "$f" ] || continue
+            echo "Auditing ownership of $(basename "$f")..."
+            zstd -dc "$f" | tar -tvf - | awk '$2 != "root/wheel" {print; bad=1} END {exit bad}'
+            echo "OK: $(basename "$f") is 100% root/wheel"
+          done
+          df -h /
+
+      - name: Publish GitHub Release
+        id: publish
+        if: ${{ steps.resolve.outputs.skip != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          REL_TAG="${{ steps.resolve.outputs.release_tag }}"
+          XVER="${{ steps.resolve.outputs.xcode_version }}"
+          SRC_TAG="${{ steps.resolve.outputs.source_tag }}"
+          DIGEST="${{ steps.resolve.outputs.digest }}"
+          XCODE_OUT="/tmp/xc-out/${{ steps.resolve.outputs.xcode_asset }}"
+          METAL_OUT="/tmp/xc-out/${{ steps.resolve.outputs.metal_asset }}"
+
+          NOTES="$(cat << EOF
+          Automated headless ARM64 Linux Xcode **${XVER}** toolchain bundle extracted from [MiniMillionaire/macos-image](https://github.com/MiniMillionaire/macos-image).
+
+          - **Source OCI Image**: \`ghcr.io/minimillionaire/macos-golden-gate-slim-xcode:${SRC_TAG}\`
+          - **Source Manifest Digest**: \`${DIGEST}\`
+          - **Contents**:
+            - \`${{ steps.resolve.outputs.xcode_asset }}\`: Trimmed \`Xcode.app\` (MacOSX + iPhoneOS + iPhoneSimulator SDKs + \`Icon Composer.app\` / \`ictool\`) + \`/Library/Developer/PrivateFrameworks\` + \`/Library/Apple\`
+            - \`${{ steps.resolve.outputs.metal_asset }}\`: ARM64-thinned \`Metal.xctoolchain\` (for \`CompileMetalFile\` / Metal shaders)
+          - All tar headers normalized to \`root:wheel\` (\`uid=0, gid=0\`).
+          EOF
+          )"
+
+          FILES=("$XCODE_OUT")
+          if [ -s "$METAL_OUT" ]; then
+            FILES+=("$METAL_OUT")
+          fi
+
+          if gh release view "$REL_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$REL_TAG" "${FILES[@]}" --repo "${{ github.repository }}" --clobber
+            gh release edit "$REL_TAG" --repo "${{ github.repository }}" --title "Xcode ${XVER} Headless Toolchain (${SRC_TAG})" --notes "$NOTES"
+          else
+            gh release create "$REL_TAG" "${FILES[@]}" \
+              --repo "${{ github.repository }}" \
+              --title "Xcode ${XVER} Headless Toolchain (${SRC_TAG})" \
+              --notes "$NOTES"
+          fi
+          echo "published=true" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Smoke-test published Xcode toolchain inside iDroid
+    needs: sync
+    if: ${{ needs.sync.outputs.published == 'true' && (github.event.inputs.smoke_test != 'false') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout action repo
+        uses: actions/checkout@v4
+
+      - name: Provision & verify published Xcode toolchain
+        uses: ./
+        with:
+          toolchain-tag: ${{ needs.sync.outputs.release_tag }}
+          toolchain-asset: ${{ needs.sync.outputs.xcode_asset }}
+          toolchain-extras-asset: ${{ needs.sync.outputs.metal_asset }}
+          command: |
+            set -euo pipefail
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+            xcrun --sdk macosx --show-sdk-version
+            swiftc --version
+            clang --version
+            /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/metal --version
+            test -x "/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool"
+            echo "XCODE_TOOLCHAIN_SMOKE_OK"

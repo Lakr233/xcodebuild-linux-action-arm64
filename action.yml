@@ -1,0 +1,199 @@
+name: "Apple xcodebuild on ARM64 Linux (iDroid)"
+description: "Provision a headless macOS 27.2.1 rootfs + Apple Xcode toolchain on ARM64 Linux via tiann/iDroid and optionally prepare SwiftPM deps and run xcodebuild/swift test."
+author: "owngoal-dev"
+
+inputs:
+  work-dir:
+    description: "Host directory on the ARM64 Linux runner used for iDroid, macOS rootfs, and Xcode."
+    required: false
+    default: "/tmp/idroid-work"
+  free-disk-space:
+    description: "Remove unused preinstalled runner toolchains (.NET, Android SDK, GHC, CodeQL) before setup."
+    required: false
+    default: "true"
+  mount-workspace:
+    description: "Bind-mount GITHUB_WORKSPACE into /work/workspace inside the macOS guest rootfs."
+    required: false
+    default: "true"
+  enable-network:
+    description: "Build and register iDroid's macOS idroid-dns daemon + sync host CA certificates so curl/git/URLSession/SwiftPM work transparently inside the guest."
+    required: false
+    default: "true"
+  prepare-swiftpm:
+    description: "Pre-fetch SwiftPM packages, binary XCFrameworks, and local Packages/*/.build natively on Linux."
+    required: false
+    default: "false"
+  project-dir:
+    description: "Host path to the project for prepare-swiftpm (defaults to GITHUB_WORKSPACE)."
+    required: false
+    default: ""
+  toolchain-mode:
+    description: "How to obtain Xcode: 'release' (GitHub Release .tar.zst), 'url' (direct HTTPS .tar.zst), or 'xcfetch' (Apple CDN via xcfetch + unxip)."
+    required: false
+    default: "release"
+  toolchain-repo:
+    description: "GitHub repo hosting the toolchain release when toolchain-mode=release."
+    required: false
+    default: "owngoal-dev/xcodebuild-linux-action-arm64"
+  toolchain-tag:
+    description: "Release tag when toolchain-mode=release."
+    required: false
+    default: "toolchain-xcode-27.3"
+  toolchain-asset:
+    description: "Release asset filename when toolchain-mode=release."
+    required: false
+    default: "xcode-27.3-trimmed.tar.zst"
+  toolchain-extras-asset:
+    description: "Optional companion Release asset providing arm64 Metal.xctoolchain (set empty string to skip)."
+    required: false
+    default: "xcode-27.3-metal.tar.zst"
+  toolchain-url:
+    description: "Direct HTTPS URL to a trimmed Xcode .tar.zst archive when toolchain-mode=url."
+    required: false
+    default: ""
+  xcfetch-cookies-b64:
+    description: "Base64-encoded ~/.config/xcfetch/cookies.json when toolchain-mode=xcfetch."
+    required: false
+    default: ""
+  xcode-version:
+    description: "Xcode version query passed to xcfetch when toolchain-mode=xcfetch."
+    required: false
+    default: "Xcode 27.3"
+  github-token:
+    description: "GitHub token used to download release assets when toolchain-mode=release."
+    required: false
+    default: "${{ github.token }}"
+  command:
+    description: "Optional shell command to execute inside the macOS guest (under headless launchd) after setup completes."
+    required: false
+    default: ""
+  timeout:
+    description: "Timeout in seconds for inputs.command."
+    required: false
+    default: "1500"
+
+outputs:
+  root:
+    description: "Host path to the macOS guest rootfs."
+    value: ${{ steps.init.outputs.root }}
+  ikernel:
+    description: "Host path to the built ikernel binary."
+    value: ${{ steps.init.outputs.ikernel }}
+  runner:
+    description: "Host path to run-xcodebuild-linux.sh wrapper."
+    value: ${{ steps.init.outputs.runner }}
+  guest-workspace:
+    description: "Guest path where GITHUB_WORKSPACE is bind-mounted (when mount-workspace=true)."
+    value: "/work/workspace"
+  source-packages:
+    description: "Guest path to pre-populated SwiftPM SourcePackages (/work/SourcePackages)."
+    value: "/work/SourcePackages"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Validate ARM64 Linux host and prepare disk space
+      id: init
+      shell: bash
+      env:
+        INPUT_WORK_DIR: ${{ inputs.work-dir }}
+        INPUT_FREE_DISK: ${{ inputs.free-disk-space }}
+      run: |
+        set -euo pipefail
+        ARCH="$(uname -m)"
+        if [ "$(uname -s)" != "Linux" ] || [ "$ARCH" != "aarch64" ]; then
+          echo "error: this action requires an ARM64 Linux runner (e.g. ubuntu-24.04-arm), got $(uname -s)/$ARCH" >&2
+          exit 1
+        fi
+        if [ "$INPUT_FREE_DISK" = "true" ]; then
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/.ghcup || true
+        fi
+        sudo mkdir -p "$INPUT_WORK_DIR"
+        sudo chown "$(id -u):$(id -g)" "$INPUT_WORK_DIR"
+        echo "root=${INPUT_WORK_DIR}/root" >> "$GITHUB_OUTPUT"
+        echo "ikernel=${INPUT_WORK_DIR}/build-ikernel/ikernel" >> "$GITHUB_OUTPUT"
+        echo "runner=${{ github.action_path }}/scripts/run-xcodebuild-linux.sh" >> "$GITHUB_OUTPUT"
+        df -h "$INPUT_WORK_DIR"
+
+    - name: Install Linux build prerequisites
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends \
+          cmake ninja-build g++ zlib1g-dev zstd unzip curl python3 git
+
+    - name: Build iDroid (ikernel + headless fwprep) and prepare macOS 27.2.1 rootfs
+      shell: bash
+      env:
+        INPUT_WORK_DIR: ${{ inputs.work-dir }}
+      run: |
+        set -euo pipefail
+        chmod +x "${{ github.action_path }}"/scripts/*.sh "${{ github.action_path }}"/scripts/*.py "${{ github.action_path }}"/patches/*.py
+        "${{ github.action_path }}/scripts/setup-idroid-macos.sh" "$INPUT_WORK_DIR"
+
+    - name: Fetch and stage Xcode toolchain
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        TOOLCHAIN_MODE: ${{ inputs.toolchain-mode }}
+        TOOLCHAIN_REPO: ${{ inputs.toolchain-repo }}
+        TOOLCHAIN_TAG: ${{ inputs.toolchain-tag }}
+        TOOLCHAIN_ASSET: ${{ inputs.toolchain-asset }}
+        TOOLCHAIN_EXTRAS_ASSET: ${{ inputs.toolchain-extras-asset }}
+        TOOLCHAIN_URL: ${{ inputs.toolchain-url }}
+        XCFETCH_COOKIES_B64: ${{ inputs.xcfetch-cookies-b64 }}
+        XCODE_VERSION: ${{ inputs.xcode-version }}
+      run: |
+        set -euo pipefail
+        "${{ github.action_path }}/scripts/fetch-toolchain.sh" \
+          "${{ steps.init.outputs.root }}" \
+          "${{ steps.init.outputs.ikernel }}"
+
+    - name: Enable transparent macOS guest networking (idroid-dns + host CA bundle)
+      if: ${{ inputs.enable-network == 'true' }}
+      shell: bash
+      env:
+        INPUT_WORK_DIR: ${{ inputs.work-dir }}
+      run: |
+        set -euo pipefail
+        "${{ github.action_path }}/scripts/setup-guest-network.sh" "$INPUT_WORK_DIR"
+
+    - name: Bind-mount project workspace into /work/workspace
+      if: ${{ inputs.mount-workspace == 'true' }}
+      shell: bash
+      env:
+        INPUT_PROJECT_DIR: ${{ inputs.project-dir }}
+      run: |
+        set -euo pipefail
+        PROJ_DIR="${INPUT_PROJECT_DIR:-$GITHUB_WORKSPACE}"
+        mkdir -p "${{ steps.init.outputs.root }}/work/workspace"
+        sudo mount --bind "$PROJ_DIR" "${{ steps.init.outputs.root }}/work/workspace"
+
+    - name: Pre-fetch SwiftPM packages and binary XCFrameworks on Linux
+      if: ${{ inputs.prepare-swiftpm == 'true' }}
+      shell: bash
+      env:
+        INPUT_PROJECT_DIR: ${{ inputs.project-dir }}
+      run: |
+        set -euo pipefail
+        PROJ_DIR="${INPUT_PROJECT_DIR:-$GITHUB_WORKSPACE}"
+        python3 "${{ github.action_path }}/scripts/prepare-swiftpm-offline.py" \
+          --root "${{ steps.init.outputs.root }}" \
+          --ikernel "${{ steps.init.outputs.ikernel }}" \
+          --project-dir "$PROJ_DIR" \
+          --guest-project-dir "/work/workspace"
+
+    - name: Run guest command inside headless macOS launchd
+      if: ${{ inputs.command != '' }}
+      shell: bash
+      env:
+        GUEST_CMD: ${{ inputs.command }}
+        GUEST_TIMEOUT: ${{ inputs.timeout }}
+      run: |
+        set -euo pipefail
+        "${{ steps.init.outputs.runner }}" \
+          --root "${{ steps.init.outputs.root }}" \
+          --ikernel "${{ steps.init.outputs.ikernel }}" \
+          --timeout "$GUEST_TIMEOUT" \
+          -- /bin/sh -c "cd /work/workspace 2>/dev/null || true; $GUEST_CMD"

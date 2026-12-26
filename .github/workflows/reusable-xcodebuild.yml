@@ -1,0 +1,79 @@
+name: Reusable ARM64 Linux xcodebuild
+
+on:
+  workflow_call:
+    inputs:
+      command:
+        description: "Shell command (e.g. xcodebuild ...) to execute inside the macOS guest at /work/workspace."
+        required: true
+        type: string
+      runner:
+        description: "ARM64 Linux runner label (e.g. ubuntu-24.04-arm or a larger ARM64 runner)."
+        required: false
+        default: "ubuntu-24.04-arm"
+        type: string
+      toolchain-mode:
+        description: "Toolchain source: release | url | xcfetch"
+        required: false
+        default: "release"
+        type: string
+      toolchain-tag:
+        description: "Release tag when toolchain-mode=release."
+        required: false
+        default: "toolchain-xcode-27.3"
+        type: string
+      toolchain-asset:
+        description: "Primary toolchain .tar.zst asset when toolchain-mode=release."
+        required: false
+        default: "xcode-27.3-trimmed.tar.zst"
+        type: string
+      toolchain-extras-asset:
+        description: "Optional MetalToolchain .tar.zst asset when toolchain-mode=release (empty to skip)."
+        required: false
+        default: "xcode-27.3-metal.tar.zst"
+        type: string
+      toolchain-url:
+        description: "Direct URL to a trimmed Xcode .tar.zst when toolchain-mode=url."
+        required: false
+        default: ""
+        type: string
+      enable-network:
+        description: "Enable transparent guest DNS + HTTPS networking (idroid-dns + host CA bundle)."
+        required: false
+        default: true
+        type: boolean
+      prepare-swiftpm:
+        description: "Pre-fetch SwiftPM packages, submodules, and binary XCFrameworks on Linux."
+        required: false
+        default: true
+        type: boolean
+      timeout-minutes:
+        description: "Job timeout in minutes."
+        required: false
+        default: 45
+        type: number
+    secrets:
+      XCFETCH_COOKIES_B64:
+        description: "Optional base64-encoded xcfetch cookies.json when toolchain-mode=xcfetch."
+        required: false
+
+jobs:
+  xcodebuild:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@v4
+
+      - name: Setup Apple Xcode on ARM64 Linux & run command
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@main
+        with:
+          enable-network: ${{ inputs.enable-network }}
+          prepare-swiftpm: ${{ inputs.prepare-swiftpm }}
+          toolchain-mode: ${{ inputs.toolchain-mode }}
+          toolchain-tag: ${{ inputs.toolchain-tag }}
+          toolchain-asset: ${{ inputs.toolchain-asset }}
+          toolchain-extras-asset: ${{ inputs.toolchain-extras-asset }}
+          toolchain-url: ${{ inputs.toolchain-url }}
+          xcfetch-cookies-b64: ${{ secrets.XCFETCH_COOKIES_B64 }}
+          command: ${{ inputs.command }}
