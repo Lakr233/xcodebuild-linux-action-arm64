@@ -35,7 +35,7 @@ if [ "$TOOLCHAIN_MODE" = "release" ]; then
       ln -sfn ../../Metal.xctoolchain/usr/metal "$XCODE_TC/metal"
       for tool in "$ROOT/Applications/Xcode.app/Contents/Developer/Toolchains/Metal.xctoolchain/usr/bin"/*; do
         base="$(basename "$tool")"
-        ln -sfn "../../Metal.xctoolchain/usr/bin/$base" "$XCODE_TC/bin/$base"
+        ln -sfn "../../../Metal.xctoolchain/usr/bin/$base" "$XCODE_TC/bin/$base"
       done
     fi
   fi

@@ -253,6 +253,6 @@ jobs:
             echo "FAIL: Release xcodebuild failed (test=${{ steps.test.outcome }} build=${{ steps.build.outcome }})" >&2
             exit 1
           fi
-          if [ "${{ matrix.test_cmd }}" != "" ] && [ "${{ steps.test.outcome }}" != "success" ]; then
+          if [ "${{ steps.test.outcome }}" != "skipped" ] && [ "${{ steps.test.outcome }}" != "success" ]; then
             echo "::warning::${{ matrix.app }} build succeeded, but unit tests had failures (see step log)"
           fi
