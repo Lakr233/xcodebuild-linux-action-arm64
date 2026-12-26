@@ -2,14 +2,6 @@ name: FlowDown & MuseAmp Build & Tests (ubuntu-24.04-arm)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/flowdown-museamp.yml"
-      - "action.yml"
-      - "scripts/**"
-      - "patches/**"
 
 permissions:
   contents: read

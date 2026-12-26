@@ -30,14 +30,6 @@ if [ "$TOOLCHAIN_MODE" = "release" ]; then
       --output - \
       | zstd -d -T0 \
       | tar -xf - -C "$ROOT"
-    if [ -d "$ROOT/Applications/Xcode.app/Contents/Developer/Toolchains/Metal.xctoolchain/usr/bin" ]; then
-      XCODE_TC="$ROOT/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr"
-      ln -sfn ../../Metal.xctoolchain/usr/metal "$XCODE_TC/metal"
-      for tool in "$ROOT/Applications/Xcode.app/Contents/Developer/Toolchains/Metal.xctoolchain/usr/bin"/*; do
-        base="$(basename "$tool")"
-        ln -sfn "../../../Metal.xctoolchain/usr/bin/$base" "$XCODE_TC/bin/$base"
-      done
-    fi
   fi
 elif [ "$TOOLCHAIN_MODE" = "url" ]; then
   : "${TOOLCHAIN_URL:?set TOOLCHAIN_URL when TOOLCHAIN_MODE=url}"
@@ -65,6 +57,15 @@ fi
 
 mkdir -p "$ROOT/private/var/db" "$ROOT/Library/Preferences" "$ROOT/var/root/Library/Preferences"
 ln -sfn /Applications/Xcode.app/Contents/Developer "$ROOT/private/var/db/xcode_select_link"
+
+if [ -d "$ROOT/Applications/Xcode.app/Contents/Developer/Toolchains/Metal.xctoolchain/usr/bin" ]; then
+  XCODE_TC="$ROOT/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr"
+  ln -sfn ../../Metal.xctoolchain/usr/metal "$XCODE_TC/metal"
+  for tool in "$ROOT/Applications/Xcode.app/Contents/Developer/Toolchains/Metal.xctoolchain/usr/bin"/*; do
+    base="$(basename "$tool")"
+    ln -sfn "../../../Metal.xctoolchain/usr/bin/$base" "$XCODE_TC/bin/$base"
+  done
+fi
 
 echo "[fetch-toolchain] accepting Xcode license and verifying toolchain inside ikernel..."
 "$IKERNEL" --root "$ROOT" --panel-port 0 /bin/sh -c '

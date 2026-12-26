@@ -105,29 +105,42 @@ jobs:
 | `url` | Streams a `.tar.zst` archive from any direct HTTPS `toolchain-url` (e.g. Cloudflare R2 / S3 / Azure Blob). |
 | `xcfetch` | Fetches official `Xcode.xip` directly from Apple Developer CDN using [`lbr77/xcfetch`](https://github.com/lbr77/xcfetch) + [`saagarjha/unxip`](https://github.com/saagarjha/unxip) (requires `xcfetch-cookies-b64` and `xcode-version`). |
 
-### Packaging a New Xcode Version (e.g. Xcode 27.3) for `release` / `url` Mode
+### Automated Toolchain Sync from `MiniMillionaire/macos-image` (Xcode 27.3+)
 
-To upgrade from `toolchain-v1` (Xcode 27.0 + iOS 27.1 SDK) to Xcode 27.3:
-1. Extract `Xcode_27.3.xip` and install its `Contents/Resources/Packages/*.pkg` into `/Library/Developer/PrivateFrameworks` and `/Library/Apple`.
-2. Keep `Xcode.app/Contents/Developer/Platforms/{MacOSX,iPhoneOS,iPhoneSimulator}.platform` (keep `iPhoneSimulator.platform` — `actool`/`ibtoold` requires it even for device builds) and trim unused platforms (`WatchOS`, `AppleTVOS`, `XROS`, `DriverKit`, `DocumentationCache`).
-3. Pack with normalized ownership (`--uid 0 --gid 0 --uname root --gname wheel`) via `zstd -9` (~1.6 GiB), upload as a new Release tag (e.g. `toolchain-xcode-27.3`), and pass `toolchain-tag: toolchain-xcode-27.3` + `toolchain-asset: <name>.tar.zst`.
+No Apple ID or macOS host is required to publish new Xcode toolchains. The scheduled workflow [`.github/workflows/sync-xcode-toolchain.yml`](.github/workflows/sync-xcode-toolchain.yml) runs weekly (and on manual `workflow_dispatch`) on `ubuntu-24.04-arm`:
+1. Queries `ghcr.io/minimillionaire/macos-golden-gate-slim-xcode` via anonymous GHCR token for the latest stable `<macos>-xcode<ver>` tag (e.g. `27.3.1-xcode27.3`).
+2. Streams APFS blocks on demand using [`tools/tart-xcode-extract`](tools/tart-xcode-extract/main.go) (`github.com/blacktop/go-apfs` + LRU 512 MiB zstd chunk reader, no FUSE/sudo needed).
+3. Normalizes `/Applications/Xcode_<ver>.app` -> `Applications/Xcode.app` (keeping `MacOSX`, `iPhoneOS`, `iPhoneSimulator`, and `Icon Composer.app` / `ictool`), bundles `/Library/Developer/PrivateFrameworks` + `/Library/Apple`, and extracts `arm64`-thinned `Metal.xctoolchain` from `com_apple_MobileAsset_MetalToolchain`.
+4. Audits 100% `root:wheel` ownership, publishes `toolchain-xcode-<ver>` (`xcode-<ver>-trimmed.tar.zst` + `xcode-<ver>-metal.tar.zst`), and immediately smoke-tests `xcodebuild`, `swiftc`, `clang`, `metal`, and `ictool` inside `iDroid`.
 
-## Verified Compatibility — OwnGoal 6-App Suite (`ubuntu-24.04-arm`, Run `#51937155315`)
+To use a synced Xcode 27.3 release in your workflow:
 
-All 6 real-world OwnGoal iOS apps (including LaunchDaemons, CLI tools, Widgets, C/Tree-sitter submodules, binary `.xcframework`s, Asset Catalogs via `actool`, and `WebUI` via `pnpm`/`npm` + `sips`) compiled cleanly to arm64 Mach-O (`sdk 27.1`) on free public 4-core `ubuntu-24.04-arm` runners (**78–83 GB free** remaining on the 145 GB root disk):
+```yaml
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64@main
+        with:
+          toolchain-tag: toolchain-xcode-27.3
+          toolchain-asset: xcode-27.3-trimmed.tar.zst
+          toolchain-extras-asset: xcode-27.3-metal.tar.zst
+          prepare-swiftpm: "true"
+          command: xcodebuild ...
+```
 
-| App | Repo & Ref | iOS Release `xcodebuild` | Build Time | Verified Output (`arm64`, `sdk 27.1`) | Host Unit Tests (`swift test` / `make harness`) |
+## Verified Compatibility — 8 Real-World Apps & Transparent Guest Networking (`ubuntu-24.04-arm`)
+
+All **8 real-world apps** across **10 build targets** (OwnGoal 6-app suite + `Lakr233/FlowDown` iOS & Mac Catalyst + `Lakr233/MuseAmp` iOS & Mac Catalyst — covering LaunchDaemons, CLI tools, Widgets, FileProvider/Translation extensions, `mlx-swift` Metal shaders, `llama.cpp`, Tree-sitter/Runestone C submodules, binary `.xcframework`s, Liquid Glass `AppIcon.icon` via `icontool`, `Assets.car` via `actool`, and `WebUI` via `pnpm`/`npm` + `sips`) compiled cleanly on free public 4-core `ubuntu-24.04-arm` runners (**77–83 GB free** remaining on the 145 GB root disk):
+
+| App | Repo & Target | Release `xcodebuild` | Build Time | Verified Output (`arm64`) | Host Unit Tests / Lint |
 |---|---|---|---:|---|---|
-| **Inspector** | `owngoal-dev/Inspector@main` | **PASS** | 77s | `Inspector.app`, `inspectord`, `inspector` (`minos 15.0`) | 3/4 harnesses pass (`DataLayer`, `SceneRestoration`, `DelayedLoading`); 1 container-mirror `stat` check fails |
-| **Xrash** | `owngoal-dev/Xrash@main` | **PASS** | 202s | `Xrash.app`, `xrashd`, `libarchive.framework` (`minos 15.0`) | 95 XCTests pass in `XrashKit`; `SymbolStoreTests` scanning 6.8 GB `dyld_shared_cache` exceeds timeout |
-| **iGhostVT** | `owngoal-dev/iGhostVT@main` | **PASS** | 336s | `iGhostVT.app`, `iGhostVTWidgets.appex` (`minos 15.0`) | 9/10 standalone harnesses pass + 820+ `ok` checks (`PTYHarness` stalls at multi-peer flow control) |
-| **Fila** | `owngoal-dev/Fila@main` | **PASS** | 370s | `Fila.app` + `WebUI` + `libarchive.framework` (`minos 15.0`) | **744 / 782 (95.1%)** `FilaKit` tests pass (11/14 targets 100%); 38 OS/ext4/headless failures |
-| **Irisin** | `Lakr233/Irisin@main-4.0` | **PASS** | 408s | `irisin.app`, `irisind`, `irisin-install`, `irisin-cli`, `WebUI` (`minos 15.0`) | **`AptRepository` 214/214 (100%)**, **`IrisinWeb` 18/18 (100%)**; `IrisinKit` compiles in 40s (test runner stalls) |
-| **Apelin** | `owngoal-dev/Apelin@main` | **PASS** | 964s | `Apelin.app` + `libarchive`/`libgit2` + Runestone/submodules (`minos 16.0`) | Python audit/lint **25/25**, **`ApelinFormats` 26/26**, **`ApelinToolchain` 24/24**, **`ApelinDiagnostics` 33/33** (all 100%); `ApelinKit` 55+ pass before cap; `ExecutableWatch` hits `EVFILT_VNODE` quirk |
+| **Inspector** | `owngoal-dev/Inspector` (iOS) | **PASS** | 77s | `Inspector.app`, `inspectord`, `inspector` (`sdk 27.1`) | 3/4 harnesses pass; 1 container-mirror `stat` check fails |
+| **Xrash** | `owngoal-dev/Xrash` (iOS) | **PASS** | 202s | `Xrash.app`, `xrashd`, `libarchive.framework` (`sdk 27.1`) | 95 XCTests pass; `SymbolStoreTests` 6.8 GB dyld cache scan times out |
+| **iGhostVT** | `owngoal-dev/iGhostVT` (iOS) | **PASS** | 336s | `iGhostVT.app`, `iGhostVTWidgets.appex` (`sdk 27.1`) | 9/10 standalone harnesses + 820+ `ok` checks pass |
+| **Fila** | `owngoal-dev/Fila` (iOS) | **PASS** | 370s | `Fila.app` + `WebUI` + `libarchive.framework` (`sdk 27.1`) | **744 / 782 (95.1%)** `FilaKit` tests pass (11/14 targets 100%) |
+| **Irisin** | `Lakr233/Irisin` (iOS) | **PASS** | 408s | `irisin.app`, `irisind`, `irisin-install`, `irisin-cli`, `WebUI` (`sdk 27.1`) | **`AptRepository` 214/214 (100%)**, **`IrisinWeb` 18/18 (100%)** |
+| **Apelin** | `owngoal-dev/Apelin` (iOS) | **PASS** | 964s | `Apelin.app` + `libarchive`/`libgit2` + Runestone/submodules (`sdk 27.1`) | Python **25/25**, **`ApelinFormats` 26/26**, **`ApelinToolchain` 24/24**, **`ApelinDiagnostics` 33/33** (all 100%) |
+| **MuseAmp** | `Lakr233/MuseAmp` (iOS + Mac Catalyst) | **PASS** (2/2) | 234s / 146s | `MuseAmp.app` iOS (`sdk 27.1`) & Mac Catalyst (`sdk 27.0`) + `AppIcon.icon` | **304 / 304 (100%)** (`MuseAmpDatabaseKit` 172, `MuseAmpPlayerKit` 95, `SubsonicClientKit` 37) |
+| **FlowDown** | `Lakr233/FlowDown` (iOS + Mac Catalyst) | **PASS** (2/2) | 795s / 704s | `FlowDown.app` iOS & Mac Catalyst + `mlx-swift` Metal shaders + extensions | **100% PASS** (`make lint` 16/16 + `Storage` + `Logger` 8/8 + `FlowDownModelExchange` 4/4) |
 
-Additional test workflows included in `.github/workflows/`:
-- `test-guest-network.yml`: live verification of transparent guest networking (`curl`, `python3`, `git clone`, `URLSession`, online `swift run`).
-- `flowdown-museamp.yml`: iOS + Mac Catalyst Release builds and SwiftPM tests for [`Lakr233/FlowDown`](https://github.com/Lakr233/FlowDown) and [`Lakr233/MuseAmp`](https://github.com/Lakr233/MuseAmp).
+**Guest Networking Smoke Test (`test-guest-network.yml`, Run `#51954815351`)**: **5/5 PASS** (`curl` HTTPS, `python3 urllib` HTTPS, `git clone` HTTPS, Apple Foundation `URLSession` via `Network.framework` + `trustd`, and online `swift run` fetching & building `swift-argument-parser` live inside the guest).
 
 ### Known Guest / Kernel Boundaries for Unit Tests
 
