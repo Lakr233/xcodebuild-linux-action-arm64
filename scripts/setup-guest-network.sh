@@ -29,11 +29,13 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 export HOME=/var/root
 /usr/bin/xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=15.0 -O1 -Wall -fblocks \
   -framework CoreFoundation -framework SystemConfiguration \
-  /work/guest-dns/idroid-dns.c -o /usr/libexec/idroid-dns
-chmod 755 /usr/libexec/idroid-dns
-/usr/bin/codesign -f -s - --entitlements /work/guest-dns/idroid-dns.entitlements /usr/libexec/idroid-dns || true
-/usr/bin/file /usr/libexec/idroid-dns
+  /work/guest-dns/idroid-dns.c -o /work/guest-dns/idroid-dns
+chmod 755 /work/guest-dns/idroid-dns
+/usr/bin/codesign -f -s - --entitlements /work/guest-dns/idroid-dns.entitlements /work/guest-dns/idroid-dns || true
+/usr/bin/file /work/guest-dns/idroid-dns
 '
+cp -f "$ROOT/work/guest-dns/idroid-dns" "$ROOT/usr/libexec/idroid-dns"
+chmod 755 "$ROOT/usr/libexec/idroid-dns"
 rm -rf "$ROOT/work/guest-dns"
 
 echo "[setup-guest-network] 2/3 registering dev.idroid.dns via fwprep job..."
