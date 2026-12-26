@@ -30,6 +30,14 @@ if [ "$TOOLCHAIN_MODE" = "release" ]; then
       --output - \
       | zstd -d -T0 \
       | tar -xf - -C "$ROOT"
+    if [ -d "$ROOT/Applications/Xcode.app/Contents/Developer/Toolchains/Metal.xctoolchain/usr/bin" ]; then
+      XCODE_TC="$ROOT/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr"
+      ln -sfn ../../Metal.xctoolchain/usr/metal "$XCODE_TC/metal"
+      for tool in "$ROOT/Applications/Xcode.app/Contents/Developer/Toolchains/Metal.xctoolchain/usr/bin"/*; do
+        base="$(basename "$tool")"
+        ln -sfn "../../Metal.xctoolchain/usr/bin/$base" "$XCODE_TC/bin/$base"
+      done
+    fi
   fi
 elif [ "$TOOLCHAIN_MODE" = "url" ]; then
   : "${TOOLCHAIN_URL:?set TOOLCHAIN_URL when TOOLCHAIN_MODE=url}"
@@ -67,5 +75,6 @@ export HOME=/var/root
 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang --version | head -n 2
 /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc --version | head -n 2
 echo "iPhoneOS SDK: $(/usr/bin/xcrun --sdk iphoneos --show-sdk-version)"
+/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/metal --version 2>&1 | head -n 2 || true
 /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -version
 '
