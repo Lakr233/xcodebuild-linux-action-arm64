@@ -1,0 +1,258 @@
+name: FlowDown & MuseAmp Build & Tests (ubuntu-24.04-arm)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/flowdown-museamp.yml"
+      - "action.yml"
+      - "scripts/**"
+      - "patches/**"
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: ${{ matrix.app }} (${{ matrix.platform }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: FlowDown
+            platform: iOS
+            repo: Lakr233/FlowDown
+            ref: main
+            submodules: recursive
+            test_cmd: |
+              rc=0
+              echo "=== [FlowDown] make lint ==="
+              run_to 120 make lint || rc=$?
+              for pkg in Frameworks/Storage Frameworks/Logger Frameworks/ScriptRuntime Frameworks/FlowDownModelExchange; do
+                if [ -d "$pkg/Tests" ]; then
+                  echo "=== [FlowDown] swift test $pkg ==="
+                  SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
+                    run_to 240 swift test --package-path "$pkg" --disable-automatic-resolution || rc=$?
+                fi
+              done
+              exit $rc
+            build_cmd: |
+              xcodebuild \
+                -workspace FlowDown.xcworkspace \
+                -scheme FlowDown \
+                -configuration Release \
+                -destination 'generic/platform=iOS' \
+                -derivedDataPath /work/dd \
+                -clonedSourcePackagesDirPath /work/SourcePackages \
+                -disableAutomaticPackageResolution \
+                -skipPackageUpdates \
+                -skipMacroValidation \
+                -skipPackagePluginValidation \
+                ARCHS=arm64 ONLY_ACTIVE_ARCH=YES ENABLE_DEBUG_DYLIB=NO \
+                CURRENT_PROJECT_VERSION=1 ENABLE_CODE_COVERAGE=NO \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+                build
+
+          - app: FlowDown
+            platform: Mac Catalyst
+            repo: Lakr233/FlowDown
+            ref: main
+            submodules: recursive
+            test_cmd: ""
+            build_cmd: |
+              xcodebuild \
+                -workspace FlowDown.xcworkspace \
+                -scheme FlowDown \
+                -configuration Release \
+                -destination 'generic/platform=macOS,variant=Mac Catalyst' \
+                SUPPORTS_MACCATALYST=YES \
+                -derivedDataPath /work/dd \
+                -clonedSourcePackagesDirPath /work/SourcePackages \
+                -disableAutomaticPackageResolution \
+                -skipPackageUpdates \
+                -skipMacroValidation \
+                -skipPackagePluginValidation \
+                ARCHS=arm64 ONLY_ACTIVE_ARCH=YES ENABLE_DEBUG_DYLIB=NO \
+                CURRENT_PROJECT_VERSION=1 ENABLE_CODE_COVERAGE=NO \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+                build
+
+          - app: MuseAmp
+            platform: iOS
+            repo: Lakr233/MuseAmp
+            ref: main
+            submodules: false
+            test_cmd: |
+              rc=0
+              for pkg in MuseAmpDatabaseKit MuseAmpPlayerKit SubsonicClientKit; do
+                if [ -d "$pkg/Tests" ]; then
+                  echo "=== [MuseAmp] swift test $pkg ==="
+                  SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
+                    run_to 240 swift test --package-path "$pkg" --disable-automatic-resolution || rc=$?
+                fi
+              done
+              exit $rc
+            build_cmd: |
+              xcodebuild \
+                -workspace MuseAmp.xcworkspace \
+                -scheme MuseAmp \
+                -configuration Release \
+                -destination 'generic/platform=iOS' \
+                -derivedDataPath /work/dd \
+                -clonedSourcePackagesDirPath /work/SourcePackages \
+                -disableAutomaticPackageResolution \
+                -skipPackageUpdates \
+                -skipMacroValidation \
+                -skipPackagePluginValidation \
+                ARCHS=arm64 ONLY_ACTIVE_ARCH=YES ENABLE_DEBUG_DYLIB=NO \
+                CURRENT_PROJECT_VERSION=1 ENABLE_CODE_COVERAGE=NO \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+                build
+
+          - app: MuseAmp
+            platform: Mac Catalyst
+            repo: Lakr233/MuseAmp
+            ref: main
+            submodules: false
+            test_cmd: ""
+            build_cmd: |
+              xcodebuild \
+                -workspace MuseAmp.xcworkspace \
+                -scheme MuseAmp \
+                -configuration Release \
+                -destination 'generic/platform=macOS,variant=Mac Catalyst' \
+                SUPPORTS_MACCATALYST=YES \
+                -derivedDataPath /work/dd \
+                -clonedSourcePackagesDirPath /work/SourcePackages \
+                -disableAutomaticPackageResolution \
+                -skipPackageUpdates \
+                -skipMacroValidation \
+                -skipPackagePluginValidation \
+                ARCHS=arm64 ONLY_ACTIVE_ARCH=YES ENABLE_DEBUG_DYLIB=NO \
+                CURRENT_PROJECT_VERSION=1 ENABLE_CODE_COVERAGE=NO \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+                build
+
+    steps:
+      - name: Checkout action repo
+        uses: actions/checkout@v4
+        with:
+          path: _action
+
+      - name: Checkout ${{ matrix.app }} (${{ matrix.repo }}@${{ matrix.ref }})
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.ref }}
+          submodules: ${{ matrix.submodules }}
+          path: app
+
+      - name: Provision Apple Xcode + transparent guest networking & prepare offline SwiftPM
+        id: xcode
+        uses: ./_action
+        with:
+          work-dir: /tmp/idroid-work
+          enable-network: "true"
+          mount-workspace: "true"
+          prepare-swiftpm: "true"
+          project-dir: ${{ github.workspace }}/app
+
+      - name: "[1/2] Run unit tests / lint for ${{ matrix.app }}"
+        id: test
+        if: ${{ matrix.test_cmd != '' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          TEST_CMD: ${{ matrix.test_cmd }}
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          cat << 'HELPER' > "${{ steps.xcode.outputs.root }}/work/run-test-suite.sh"
+          #!/bin/bash
+          set -u
+          run_to() {
+            local secs="$1"; shift
+            python3 -c '
+          import os, signal, subprocess, sys
+          secs = int(sys.argv[1])
+          cmd = sys.argv[2:]
+          p = subprocess.Popen(cmd, start_new_session=True)
+          try:
+              sys.exit(p.wait(timeout=secs))
+          except subprocess.TimeoutExpired:
+              try: os.killpg(p.pid, signal.SIGKILL)
+              except Exception: pass
+              print(f"[timeout] killed after {secs}s: {cmd}", flush=True)
+              sys.exit(124)
+          ' "$secs" "$@"
+          }
+          cd /work/workspace
+          HELPER
+          printf '%s\n' "$TEST_CMD" >> "${{ steps.xcode.outputs.root }}/work/run-test-suite.sh"
+          chmod +x "${{ steps.xcode.outputs.root }}/work/run-test-suite.sh"
+          "${{ steps.xcode.outputs.runner }}" \
+            --root "${{ steps.xcode.outputs.root }}" \
+            --ikernel "${{ steps.xcode.outputs.ikernel }}" \
+            --timeout 1200 \
+            -- /bin/bash /work/run-test-suite.sh
+          T1="$(date +%s)"
+          echo "elapsed=$((T1 - T0))" >> "$GITHUB_OUTPUT"
+          echo "Unit tests passed in $((T1 - T0))s"
+
+      - name: "[2/2] Run Release xcodebuild for ${{ matrix.app }} (${{ matrix.platform }})"
+        id: build
+        continue-on-error: true
+        shell: bash
+        env:
+          BUILD_CMD: ${{ matrix.build_cmd }}
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          "${{ steps.xcode.outputs.runner }}" \
+            --root "${{ steps.xcode.outputs.root }}" \
+            --ikernel "${{ steps.xcode.outputs.ikernel }}" \
+            --timeout 1800 \
+            -- /bin/bash -c "set -eu; cd /work/workspace; $BUILD_CMD"
+          T1="$(date +%s)"
+          echo "elapsed=$((T1 - T0))" >> "$GITHUB_OUTPUT"
+          echo "xcodebuild passed in $((T1 - T0))s"
+
+      - name: Verify built Mach-O products & write summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "### ${{ matrix.app }} — ${{ matrix.platform }} (\`${{ matrix.repo }}@${{ matrix.ref }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Unit tests / lint: **${{ steps.test.outcome }}** (${{ steps.test.outputs.elapsed || '-' }}s)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Release xcodebuild: **${{ steps.build.outcome }}** (${{ steps.build.outputs.elapsed || '-' }}s)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.build.outcome }}" = "success" ]; then
+            "${{ steps.xcode.outputs.ikernel }}" --root "${{ steps.xcode.outputs.root }}" --panel-port 0 /bin/sh -c '
+              for dir in /work/dd/Build/Products/Release-*; do
+                [ -d "$dir" ] || continue
+                echo "=== $dir ==="
+                ls -lh "$dir"
+                for app in "$dir"/*.app; do
+                  [ -d "$app" ] || continue
+                  name="$(basename "$app" .app)"
+                  for cand in "$app/$name" "$app/Contents/MacOS/$name"; do
+                    if [ -f "$cand" ]; then
+                      file "$cand"
+                      /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/otool -l "$cand" | grep -A 5 LC_BUILD_VERSION || true
+                    fi
+                  done
+                done
+              done
+            '
+          fi
+          df -h /tmp/idroid-work
+          if [ "${{ steps.build.outcome }}" != "success" ]; then
+            echo "FAIL: Release xcodebuild failed (test=${{ steps.test.outcome }} build=${{ steps.build.outcome }})" >&2
+            exit 1
+          fi
+          if [ "${{ matrix.test_cmd }}" != "" ] && [ "${{ steps.test.outcome }}" != "success" ]; then
+            echo "::warning::${{ matrix.app }} build succeeded, but unit tests had failures (see step log)"
+          fi

@@ -9,7 +9,7 @@ set -euo pipefail
 ROOT="${1:?usage: fetch-toolchain.sh <macos_root> <ikernel_bin>}"
 IKERNEL="${2:?usage: fetch-toolchain.sh <macos_root> <ikernel_bin>}"
 TOOLCHAIN_MODE="${TOOLCHAIN_MODE:-release}"
-TOOLCHAIN_REPO="${TOOLCHAIN_REPO:-${GITHUB_REPOSITORY:-Lakr233/xcodebuild-linux-action-arm64}}"
+TOOLCHAIN_REPO="${TOOLCHAIN_REPO:-${GITHUB_REPOSITORY:-owngoal-dev/xcodebuild-linux-action-arm64}}"
 TOOLCHAIN_TAG="${TOOLCHAIN_TAG:-toolchain-v1}"
 TOOLCHAIN_ASSET="${TOOLCHAIN_ASSET:-xcode-27.0-ios27.1-trimmed.tar.zst}"
 

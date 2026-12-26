@@ -1,6 +1,6 @@
 name: "Apple xcodebuild on ARM64 Linux (iDroid)"
 description: "Provision a headless macOS 27.2.1 rootfs + Apple Xcode toolchain on ARM64 Linux via tiann/iDroid and optionally prepare SwiftPM deps and run xcodebuild/swift test."
-author: "Lakr233"
+author: "owngoal-dev"
 
 inputs:
   work-dir:
@@ -13,6 +13,10 @@ inputs:
     default: "true"
   mount-workspace:
     description: "Bind-mount GITHUB_WORKSPACE into /work/workspace inside the macOS guest rootfs."
+    required: false
+    default: "true"
+  enable-network:
+    description: "Build and register iDroid's macOS idroid-dns daemon + sync host CA certificates so curl/git/URLSession/SwiftPM work transparently inside the guest."
     required: false
     default: "true"
   prepare-swiftpm:
@@ -30,7 +34,7 @@ inputs:
   toolchain-repo:
     description: "GitHub repo hosting the toolchain release when toolchain-mode=release."
     required: false
-    default: "Lakr233/xcodebuild-linux-action-arm64"
+    default: "owngoal-dev/xcodebuild-linux-action-arm64"
   toolchain-tag:
     description: "Release tag when toolchain-mode=release."
     required: false
@@ -140,6 +144,15 @@ runs:
         "${{ github.action_path }}/scripts/fetch-toolchain.sh" \
           "${{ steps.init.outputs.root }}" \
           "${{ steps.init.outputs.ikernel }}"
+
+    - name: Enable transparent macOS guest networking (idroid-dns + host CA bundle)
+      if: ${{ inputs.enable-network == 'true' }}
+      shell: bash
+      env:
+        INPUT_WORK_DIR: ${{ inputs.work-dir }}
+      run: |
+        set -euo pipefail
+        "${{ github.action_path }}/scripts/setup-guest-network.sh" "$INPUT_WORK_DIR"
 
     - name: Bind-mount project workspace into /work/workspace
       if: ${{ inputs.mount-workspace == 'true' }}

@@ -2,14 +2,6 @@ name: OwnGoal 6-Suite Build & Unit Tests (ubuntu-24.04-arm)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/owngoal-six-suite.yml"
-      - "action.yml"
-      - "scripts/**"
-      - "patches/**"
 
 permissions:
   contents: read

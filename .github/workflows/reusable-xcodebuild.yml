@@ -22,6 +22,16 @@ on:
         required: false
         default: ""
         type: string
+      enable-network:
+        description: "Enable transparent guest DNS + HTTPS networking (idroid-dns + host CA bundle)."
+        required: false
+        default: true
+        type: boolean
+      prepare-swiftpm:
+        description: "Pre-fetch SwiftPM packages, submodules, binary XCFrameworks, and WebUI on Linux."
+        required: false
+        default: true
+        type: boolean
       timeout-minutes:
         description: "Job timeout in minutes."
         required: false
@@ -41,8 +51,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Apple Xcode on ARM64 Linux & run command
-        uses: Lakr233/xcodebuild-linux-action-arm64@main
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@main
         with:
+          enable-network: ${{ inputs.enable-network }}
+          prepare-swiftpm: ${{ inputs.prepare-swiftpm }}
           toolchain-mode: ${{ inputs.toolchain-mode }}
           toolchain-url: ${{ inputs.toolchain-url }}
           xcfetch-cookies-b64: ${{ secrets.XCFETCH_COOKIES_B64 }}

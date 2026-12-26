@@ -37,6 +37,16 @@ for arg in "$@"; do
   CMD_STR+=" $(printf '%q' "$arg")"
 done
 
+# Forward optional proxy environment variables from Linux host into guest
+PROXY_EXPORTS=""
+for var in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY no_proxy NO_PROXY; do
+  val="${!var-}"
+  if [ -n "$val" ]; then
+    PROXY_EXPORTS+="export ${var}=$(printf '%q' "$val")"$'\n'
+  fi
+done
+WAIT_NET="${IDROID_WAIT_NETWORK:-1}"
+
 cat << EOF > "$GUEST_SCRIPT"
 #!/bin/bash
 exec > /work/run.log 2>&1
@@ -44,8 +54,26 @@ umask 0022
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 export HOME=/var/root
 export NSUnbufferedIO=YES
-export PATH=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin:/Applications/Xcode.app/Contents/Developer/usr/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-mkdir -p /var/root/Library/Caches /var/root/Library/Developer/Xcode
+export GIT_TERMINAL_PROMPT=0
+export PATH=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin:/Applications/Xcode.app/Contents/Developer/usr/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+if [ -s /etc/ssl/idroid-host-ca.pem ]; then
+  export SSL_CERT_FILE=/etc/ssl/idroid-host-ca.pem
+  export CURL_CA_BUNDLE=/etc/ssl/idroid-host-ca.pem
+  export GIT_SSL_CAINFO=/etc/ssl/idroid-host-ca.pem
+elif [ -s /etc/ssl/cert.pem ]; then
+  export SSL_CERT_FILE=/etc/ssl/cert.pem
+  export CURL_CA_BUNDLE=/etc/ssl/cert.pem
+  export GIT_SSL_CAINFO=/etc/ssl/cert.pem
+fi
+${PROXY_EXPORTS}mkdir -p /var/root/Library/Caches /var/root/Library/Developer/Xcode
+if [ "${WAIT_NET}" != "0" ] && [ -x /usr/libexec/idroid-dns ]; then
+  for _i in \$(seq 1 40); do
+    if grep -q '^nameserver ' /var/run/resolv.conf 2>/dev/null; then
+      break
+    fi
+    sleep 0.5
+  done
+fi
 ${CMD_STR}
 rc=\$?
 echo "\$rc" > /work/run.rc.tmp

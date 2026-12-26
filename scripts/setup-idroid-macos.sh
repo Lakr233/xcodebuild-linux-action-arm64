@@ -58,58 +58,17 @@ IDROID_HEADLESS_MACOS=1 "$WORK/fwprep" install \
   -ikernel "$BUILD_DIR/ikernel" \
   -device MacBookAir10,1
 
+mkdir -p "$WORK/guest-dns"
+if [ -f "$IDROID_DIR/guest/dns/idroid-dns.c" ]; then
+  cp -f "$IDROID_DIR/guest/dns/idroid-dns.c" "$IDROID_DIR/guest/dns/idroid-dns.entitlements" "$WORK/guest-dns/"
+fi
+
 rm -rf "$FW_DIR" "$IDROID_DIR" "$WORK/go" "$ROOT/System/Library/Templates"
 du -sh "$ROOT"
 df -h "$WORK"
 
 # Configure headless launchd: disable WindowServer and register reusable one-shot runner daemon
-rm -f "$ROOT/System/Library/LaunchDaemons/com.apple.WindowServer.plist"
-cat << 'EOF' > "$ROOT/System/Library/LaunchDaemons/dev.demo.runner.plist"
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>dev.demo.runner</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/bin/sh</string>
-    <string>/work/run.sh</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>UserName</key>
-  <string>root</string>
-  <key>ProcessType</key>
-  <string>Background</string>
-</dict>
-</plist>
-EOF
-chmod 444 "$ROOT/System/Library/LaunchDaemons/dev.demo.runner.plist"
-
-chmod u+w "$ROOT/System/Library/xpc/launchd.plist"
-python3 - "$ROOT/System/Library/xpc/launchd.plist" << 'EOF'
-import plistlib, sys
-p = sys.argv[1]
-with open(p, "rb") as f:
-    d = plistlib.load(f)
-ld = d.get("LaunchDaemons", {})
-for k in list(ld.keys()):
-    if "WindowServer" in k:
-        del ld[k]
-ld["/System/Library/LaunchDaemons/dev.demo.runner.plist"] = {
-    "Label": "dev.demo.runner",
-    "ProgramArguments": ["/bin/sh", "/work/run.sh"],
-    "RunAtLoad": True,
-    "UserName": "root",
-    "ProcessType": "Background",
-}
-d["LaunchDaemons"] = ld
-d.pop("SystemLibraryTreeState", None)
-with open(p, "wb") as f:
-    plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
-EOF
-chmod 444 "$ROOT/System/Library/xpc/launchd.plist"
+"$SCRIPT_DIR/configure-headless-launchd.sh" "$ROOT"
 
 mkdir -p "$ROOT/work" "$ROOT/private/tmp"
 echo "[setup-idroid] verifying macOS guest sw_vers + uname..."
