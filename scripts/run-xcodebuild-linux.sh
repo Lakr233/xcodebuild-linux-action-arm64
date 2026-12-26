@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reusable ARM64 Linux step: boots headless macOS launchd inside ikernel, runs a Darwin shell command
-# (such as xcodebuild) in a real XPC/bootstrap session, streams progress, and exits with its exact status.
+# (such as xcodebuild or swift test) in a real XPC/bootstrap session, streams progress, and exits with its exact status.
 set -euo pipefail
 
 ROOT=""
@@ -38,15 +38,18 @@ for arg in "$@"; do
 done
 
 cat << EOF > "$GUEST_SCRIPT"
-#!/bin/sh
+#!/bin/bash
 exec > /work/run.log 2>&1
+umask 0022
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 export HOME=/var/root
-export PATH=/Applications/Xcode.app/Contents/Developer/usr/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export NSUnbufferedIO=YES
+export PATH=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin:/Applications/Xcode.app/Contents/Developer/usr/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 mkdir -p /var/root/Library/Caches /var/root/Library/Developer/Xcode
 ${CMD_STR}
 rc=\$?
-echo "\$rc" > /work/run.rc
+echo "\$rc" > /work/run.rc.tmp
+mv /work/run.rc.tmp /work/run.rc
 EOF
 chmod +x "$GUEST_SCRIPT"
 
@@ -76,7 +79,6 @@ while true; do
   fi
 
   if [ -f "$GUEST_RC" ]; then
-    # Flush any final lines
     if [ -f "$GUEST_LOG" ]; then
       CUR_LINES="$(wc -l < "$GUEST_LOG" || echo 0)"
       if [ "$CUR_LINES" -gt "$LAST_LINES" ]; then

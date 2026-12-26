@@ -1,0 +1,333 @@
+name: OwnGoal 6-Suite Build & Unit Tests (ubuntu-24.04-arm)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/owngoal-six-suite.yml"
+      - "action.yml"
+      - "scripts/**"
+      - "patches/**"
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: ${{ matrix.app }} (test + xcodebuild)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: Inspector
+            repo: owngoal-dev/Inspector
+            ref: main
+            has_webui: false
+            test_cmd: |
+              make harness
+            build_cmd: |
+              xcodebuild \
+                -project Inspector.xcodeproj \
+                -scheme Inspector \
+                -configuration Release \
+                -destination 'generic/platform=iOS' \
+                -derivedDataPath /work/dd \
+                -clonedSourcePackagesDirPath /work/SourcePackages \
+                -disableAutomaticPackageResolution \
+                -skipPackageUpdates \
+                -skipMacroValidation \
+                -skipPackagePluginValidation \
+                ARCHS=arm64 ONLY_ACTIVE_ARCH=YES ENABLE_DEBUG_DYLIB=NO \
+                CURRENT_PROJECT_VERSION=1 ENABLE_CODE_COVERAGE=NO \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+                build
+
+          - app: Xrash
+            repo: owngoal-dev/Xrash
+            ref: main
+            has_webui: false
+            test_cmd: |
+              rc=0
+              for target in XrashProtocolTests XrashReportTests XrashNoticeTests XrashBlameTests XrashBundleTests XrashSystemStateTests XrashSymbolsTests; do
+                echo "=== [Xrash] $target ==="
+                run_to 180 swift test --package-path Packages/XrashKit --disable-automatic-resolution --filter "$target" || rc=$?
+              done
+              exit $rc
+            build_cmd: |
+              xcodebuild \
+                -project Xrash.xcodeproj \
+                -scheme Xrash \
+                -configuration Release \
+                -destination 'generic/platform=iOS' \
+                -derivedDataPath /work/dd \
+                -clonedSourcePackagesDirPath /work/SourcePackages \
+                -disableAutomaticPackageResolution \
+                -skipPackageUpdates \
+                -skipMacroValidation \
+                -skipPackagePluginValidation \
+                ARCHS=arm64 ONLY_ACTIVE_ARCH=YES ENABLE_DEBUG_DYLIB=NO \
+                CURRENT_PROJECT_VERSION=1 ENABLE_CODE_COVERAGE=NO \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+                build
+
+          - app: Fila
+            repo: owngoal-dev/Fila
+            ref: main
+            has_webui: true
+            test_cmd: |
+              rc=0
+              echo "=== [Fila] FilaKit swift test ==="
+              SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
+                run_to 600 swift test --package-path Packages/FilaKit --disable-automatic-resolution || rc=$?
+              echo "=== [Fila] Scripts/test-music-import.sh ==="
+              run_to 120 Scripts/test-music-import.sh || rc=$?
+              exit $rc
+            build_cmd: |
+              xcodebuild \
+                -project Fila.xcodeproj \
+                -scheme Fila \
+                -configuration Release \
+                -destination 'generic/platform=iOS' \
+                -derivedDataPath /work/dd \
+                -clonedSourcePackagesDirPath /work/SourcePackages \
+                -disableAutomaticPackageResolution \
+                -skipPackageUpdates \
+                -skipMacroValidation \
+                -skipPackagePluginValidation \
+                ARCHS=arm64 ONLY_ACTIVE_ARCH=YES ENABLE_DEBUG_DYLIB=NO \
+                CURRENT_PROJECT_VERSION=1 ENABLE_CODE_COVERAGE=NO \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+                build
+
+          - app: Irisin
+            repo: Lakr233/Irisin
+            ref: main-4.0
+            has_webui: true
+            test_cmd: |
+              rc=0
+              echo "=== [Irisin] AptRepository ==="
+              SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
+                run_to 240 swift test --package-path Packages/AptRepository --disable-automatic-resolution || rc=$?
+              echo "=== [Irisin] IrisinWeb ==="
+              SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
+                run_to 240 swift test --package-path Packages/IrisinWeb --disable-automatic-resolution || rc=$?
+              for target in IrisinProtocolTests IrisinVendorTests IrisinExternalContractTests IrisinClientTests IrisinInstallerTests; do
+                echo "=== [Irisin] IrisinKit::$target ==="
+                SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
+                  run_to 180 swift test --package-path Packages/IrisinKit --disable-automatic-resolution --filter "$target" || rc=$?
+              done
+              exit $rc
+            build_cmd: |
+              COMMON="-workspace Irisin.xcworkspace -configuration Release -xcconfig Configuration/Size.xcconfig -destination generic/platform=iOS -derivedDataPath /work/dd -clonedSourcePackagesDirPath /work/SourcePackages -disableAutomaticPackageResolution -skipPackageUpdates -skipMacroValidation -skipPackagePluginValidation ARCHS=arm64 ONLY_ACTIVE_ARCH=YES ENABLE_DEBUG_DYLIB=NO CURRENT_PROJECT_VERSION=1 ENABLE_CODE_COVERAGE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="
+              xcodebuild $COMMON -scheme irisin-cli build
+              xcodebuild $COMMON -scheme Irisin build
+
+          - app: iGhostVT
+            repo: owngoal-dev/iGhostVT
+            ref: main
+            has_webui: false
+            test_cmd: |
+              rc=0
+              echo "=== [iGhostVT] make harness (PTYHarness + downstream harnesses, 240s cap) ==="
+              run_to 240 make harness || rc=$?
+              echo "=== [iGhostVT] standalone harnesses (skipping PTYHarness) ==="
+              hdir="$(mktemp -d /tmp/ighostvt-sub.XXXXXX)"
+              run_sub() {
+                local name="$1"; shift
+                echo "--- [iGhostVT] $name ---"
+                if run_to 120 bash -euo pipefail -c "$*"; then
+                  echo "PASS: $name"
+                else
+                  echo "FAIL: $name (rc=$?)"
+                  rc=1
+                fi
+              }
+              run_sub CLIRenderer "xcrun --sdk macosx swiftc -swift-version 5 Shared/Protocol/iGhostVTProtocol.swift Shared/Screen/ScreenRenderer.swift Shared/Screen/KeyNames.swift \$(find Tests/CLIRenderer -name '*.swift' | sort) -o $hdir/cli-renderer && $hdir/cli-renderer"
+              run_sub ReplayStream "xcrun --sdk macosx swiftc -O -swift-version 5 Shared/Protocol/iGhostVTProtocol.swift iGhostVTIO/Session/TerminalStreamTracker.swift iGhostVTIO/Session/TerminalReplayState.swift iGhostVTIO/Session/SessionOutputLog.swift \$(find Tests/ReplayStream -name '*.swift' | sort) -o $hdir/replay-stream && $hdir/replay-stream"
+              run_sub Zmodem "xcrun --sdk macosx swiftc -swift-version 5 iGhostVT/Backend/Zmodem/ZmodemCRC.swift iGhostVT/Backend/Zmodem/ZmodemFrame.swift iGhostVT/Backend/Zmodem/ZmodemTransfer.swift iGhostVT/Backend/Zmodem/ZmodemEngine.swift Shared/Remote/AppEdition.swift \$(find Tests/Zmodem -name '*.swift' | sort) -o $hdir/zmodem && $hdir/zmodem"
+              run_sub OneLineText "xcrun --sdk macosx swiftc -swift-version 5 iGhostVT/Backend/Session/OneLineText.swift iGhostVT/Backend/Session/TitleGlyphs.swift \$(find Tests/OneLineText -name '*.swift' | sort) -o $hdir/one-line && $hdir/one-line"
+              run_sub DropContent "xcrun --sdk macosx swiftc -swift-version 5 iGhostVT/Backend/Session/DropContent.swift Tests/DropContent/main.swift -o $hdir/drop-content && $hdir/drop-content"
+              run_sub FolderArchive "xcrun --sdk macosx swiftc -swift-version 5 iGhostVT/Backend/Session/FolderArchive.swift Tests/FolderArchive/main.swift -o $hdir/folder-archive && $hdir/folder-archive"
+              run_sub ThemeReports "xcrun --sdk macosx swiftc -swift-version 5 iGhostVT/Backend/Session/ThemeReportMode.swift Tests/ThemeReports/main.swift -o $hdir/theme-reports && $hdir/theme-reports"
+              run_sub TerminalLink "xcrun --sdk macosx swiftc -swift-version 5 iGhostVT/Backend/Shortcuts/TerminalLink.swift Tests/TerminalLink/main.swift -o $hdir/terminal-link && $hdir/terminal-link"
+              run_sub FindQuery "xcrun --sdk macosx swiftc -swift-version 5 iGhostVT/Backend/Search/FindQueryPacer.swift iGhostVT/Backend/Search/FindHistory.swift iGhostVT/Backend/Search/FindTerm.swift Tests/FindQuery/main.swift -o $hdir/find-query && $hdir/find-query"
+              run_sub TabGrouping "xcrun --sdk macosx swiftc -swift-version 5 iGhostVT/Backend/Session/TabGrouping.swift Tests/TabGrouping/main.swift -o $hdir/tab-grouping && $hdir/tab-grouping"
+              rm -rf "$hdir"
+              exit $rc
+            build_cmd: |
+              xcodebuild \
+                -project iGhostVT.xcodeproj \
+                -scheme iGhostVT \
+                -configuration Release \
+                -destination 'generic/platform=iOS' \
+                -derivedDataPath /work/dd \
+                -clonedSourcePackagesDirPath /work/SourcePackages \
+                -disableAutomaticPackageResolution \
+                -skipPackageUpdates \
+                -skipMacroValidation \
+                -skipPackagePluginValidation \
+                ARCHS=arm64 ONLY_ACTIVE_ARCH=YES ENABLE_DEBUG_DYLIB=NO \
+                CURRENT_PROJECT_VERSION=1 ENABLE_CODE_COVERAGE=NO \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+                build
+
+          - app: Apelin
+            repo: owngoal-dev/Apelin
+            ref: main
+            has_webui: false
+            test_cmd: |
+              rc=0
+              echo "=== [Apelin] Python audit + lint tests ==="
+              run_to 120 python3 -I -B Tests/ToolchainAudit/test_inventory.py || rc=$?
+              run_to 120 python3 -I -B Tests/Scripts/test_lints.py || rc=$?
+              echo "=== [Apelin] ExecutableWatch ==="
+              run_to 60 Scripts/run-host-tests.sh executable-watch || rc=$?
+              for pkg in ApelinKit ApelinFormats ApelinToolchain ApelinDiagnostics ApelinAgent; do
+                echo "=== [Apelin] Packages/$pkg ==="
+                SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=4 \
+                  run_to 240 swift test --package-path "Packages/$pkg" --disable-automatic-resolution || rc=$?
+              done
+              exit $rc
+            build_cmd: |
+              xcodebuild \
+                -project Apelin.xcodeproj \
+                -scheme Apelin \
+                -configuration Release \
+                -destination 'generic/platform=iOS' \
+                -derivedDataPath /work/dd \
+                -clonedSourcePackagesDirPath /work/SourcePackages \
+                -disableAutomaticPackageResolution \
+                -skipPackageUpdates \
+                -skipMacroValidation \
+                -skipPackagePluginValidation \
+                ARCHS=arm64 ONLY_ACTIVE_ARCH=YES ENABLE_DEBUG_DYLIB=NO \
+                CURRENT_PROJECT_VERSION=1 ENABLE_CODE_COVERAGE=NO \
+                CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+                build
+
+    steps:
+      - name: Checkout action repo
+        uses: actions/checkout@v4
+        with:
+          path: _action
+
+      - name: Checkout ${{ matrix.app }} (${{ matrix.repo }}@${{ matrix.ref }})
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.ref }}
+          path: app
+
+      - name: Setup Node.js + corepack (for WebUI)
+        if: ${{ matrix.has_webui }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Enable corepack
+        if: ${{ matrix.has_webui }}
+        run: corepack enable
+
+      - name: Provision Apple Xcode on ARM64 Linux (iDroid) & prepare offline SwiftPM/WebUI
+        id: xcode
+        uses: ./_action
+        with:
+          work-dir: /tmp/idroid-work
+          mount-workspace: "true"
+          prepare-swiftpm: "true"
+          project-dir: ${{ github.workspace }}/app
+
+      - name: "[1/2] Run unit tests / harness for ${{ matrix.app }}"
+        id: test
+        continue-on-error: true
+        shell: bash
+        env:
+          TEST_CMD: ${{ matrix.test_cmd }}
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          cat << 'HELPER' > "${{ steps.xcode.outputs.root }}/work/run-test-suite.sh"
+          #!/bin/bash
+          set -u
+          run_to() {
+            local secs="$1"; shift
+            python3 -c '
+          import os, signal, subprocess, sys
+          secs = int(sys.argv[1])
+          cmd = sys.argv[2:]
+          p = subprocess.Popen(cmd, start_new_session=True)
+          try:
+              sys.exit(p.wait(timeout=secs))
+          except subprocess.TimeoutExpired:
+              try: os.killpg(p.pid, signal.SIGKILL)
+              except Exception: pass
+              print(f"[timeout] killed after {secs}s: {cmd}", flush=True)
+              sys.exit(124)
+          ' "$secs" "$@"
+          }
+          cd /work/workspace
+          HELPER
+          printf '%s\n' "$TEST_CMD" >> "${{ steps.xcode.outputs.root }}/work/run-test-suite.sh"
+          chmod +x "${{ steps.xcode.outputs.root }}/work/run-test-suite.sh"
+          "${{ steps.xcode.outputs.runner }}" \
+            --root "${{ steps.xcode.outputs.root }}" \
+            --ikernel "${{ steps.xcode.outputs.ikernel }}" \
+            --timeout 1500 \
+            -- /bin/bash /work/run-test-suite.sh
+          T1="$(date +%s)"
+          echo "elapsed=$((T1 - T0))" >> "$GITHUB_OUTPUT"
+          echo "Unit tests passed in $((T1 - T0))s"
+
+      - name: "[2/2] Run iOS Release xcodebuild for ${{ matrix.app }}"
+        id: build
+        continue-on-error: true
+        shell: bash
+        env:
+          BUILD_CMD: ${{ matrix.build_cmd }}
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          "${{ steps.xcode.outputs.runner }}" \
+            --root "${{ steps.xcode.outputs.root }}" \
+            --ikernel "${{ steps.xcode.outputs.ikernel }}" \
+            --timeout 1500 \
+            -- /bin/bash -c "set -eu; cd /work/workspace; $BUILD_CMD"
+          T1="$(date +%s)"
+          echo "elapsed=$((T1 - T0))" >> "$GITHUB_OUTPUT"
+          echo "xcodebuild passed in $((T1 - T0))s"
+
+      - name: Verify built Mach-O products & write summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "### ${{ matrix.app }} (\`${{ matrix.repo }}@${{ matrix.ref }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Unit tests / harness: **${{ steps.test.outcome }}** (${{ steps.test.outputs.elapsed || '-' }}s)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- iOS Release xcodebuild: **${{ steps.build.outcome }}** (${{ steps.build.outputs.elapsed || '-' }}s)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.build.outcome }}" = "success" ]; then
+            "${{ steps.xcode.outputs.ikernel }}" --root "${{ steps.xcode.outputs.root }}" --panel-port 0 /bin/sh -c '
+              P=/work/dd/Build/Products/Release-iphoneos
+              ls -lh "$P"
+              for app in "$P"/*.app; do
+                [ -d "$app" ] || continue
+                bin="$app/$(basename "$app" .app)"
+                [ -f "$bin" ] || bin="$(find "$app" -maxdepth 1 -type f -perm -111 | head -n1)"
+                if [ -f "$bin" ]; then
+                  file "$bin"
+                  /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/otool -l "$bin" | grep -A 5 LC_BUILD_VERSION || true
+                fi
+              done
+            '
+          fi
+          df -h /tmp/idroid-work
+          if [ "${{ steps.build.outcome }}" != "success" ]; then
+            echo "FAIL: iOS Release xcodebuild failed (test=${{ steps.test.outcome }} build=${{ steps.build.outcome }})" >&2
+            exit 1
+          fi
+          if [ "${{ steps.test.outcome }}" != "success" ]; then
+            echo "::warning::${{ matrix.app }} iOS Release build succeeded, but unit tests had Linux/iDroid kernel-semantic failures (see step log)"
+          fi

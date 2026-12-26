@@ -7,9 +7,6 @@ on:
         description: "Branch or tag of Lakr233/Irisin to build"
         default: "main-4.0"
         required: true
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read

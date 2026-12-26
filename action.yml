@@ -1,5 +1,5 @@
 name: "Apple xcodebuild on ARM64 Linux (iDroid)"
-description: "Provision a headless macOS 27.2.1 rootfs + Apple Xcode toolchain on ARM64 Linux via tiann/iDroid and optionally execute xcodebuild."
+description: "Provision a headless macOS 27.2.1 rootfs + Apple Xcode toolchain on ARM64 Linux via tiann/iDroid and optionally prepare SwiftPM deps and run xcodebuild/swift test."
 author: "Lakr233"
 
 inputs:
@@ -15,6 +15,14 @@ inputs:
     description: "Bind-mount GITHUB_WORKSPACE into /work/workspace inside the macOS guest rootfs."
     required: false
     default: "true"
+  prepare-swiftpm:
+    description: "Pre-fetch SwiftPM packages, binary XCFrameworks, local Packages/*/.build, and WebUI natively on Linux."
+    required: false
+    default: "false"
+  project-dir:
+    description: "Host path to the project for prepare-swiftpm (defaults to GITHUB_WORKSPACE)."
+    required: false
+    default: ""
   toolchain-mode:
     description: "How to obtain Xcode: 'release' (GitHub Release .tar.zst), 'url' (direct HTTPS .tar.zst), or 'xcfetch' (Apple CDN via xcfetch + unxip)."
     required: false
@@ -69,6 +77,9 @@ outputs:
   guest-workspace:
     description: "Guest path where GITHUB_WORKSPACE is bind-mounted (when mount-workspace=true)."
     value: "/work/workspace"
+  source-packages:
+    description: "Guest path to pre-populated SwiftPM SourcePackages (/work/SourcePackages)."
+    value: "/work/SourcePackages"
 
 runs:
   using: "composite"
@@ -130,13 +141,30 @@ runs:
           "${{ steps.init.outputs.root }}" \
           "${{ steps.init.outputs.ikernel }}"
 
-    - name: Bind-mount GITHUB_WORKSPACE into /work/workspace
+    - name: Bind-mount project workspace into /work/workspace
       if: ${{ inputs.mount-workspace == 'true' }}
       shell: bash
+      env:
+        INPUT_PROJECT_DIR: ${{ inputs.project-dir }}
       run: |
         set -euo pipefail
+        PROJ_DIR="${INPUT_PROJECT_DIR:-$GITHUB_WORKSPACE}"
         mkdir -p "${{ steps.init.outputs.root }}/work/workspace"
-        sudo mount --bind "$GITHUB_WORKSPACE" "${{ steps.init.outputs.root }}/work/workspace"
+        sudo mount --bind "$PROJ_DIR" "${{ steps.init.outputs.root }}/work/workspace"
+
+    - name: Pre-fetch SwiftPM packages, binary XCFrameworks, and WebUI on Linux
+      if: ${{ inputs.prepare-swiftpm == 'true' }}
+      shell: bash
+      env:
+        INPUT_PROJECT_DIR: ${{ inputs.project-dir }}
+      run: |
+        set -euo pipefail
+        PROJ_DIR="${INPUT_PROJECT_DIR:-$GITHUB_WORKSPACE}"
+        python3 "${{ github.action_path }}/scripts/prepare-swiftpm-offline.py" \
+          --root "${{ steps.init.outputs.root }}" \
+          --ikernel "${{ steps.init.outputs.ikernel }}" \
+          --project-dir "$PROJ_DIR" \
+          --guest-project-dir "/work/workspace"
 
     - name: Run guest command inside headless macOS launchd
       if: ${{ inputs.command != '' }}
