@@ -53,12 +53,28 @@ jobs:
         with:
           go-version: "1.26"
 
-      - name: Build tart-xcode-extract
+      - name: Build tart-xcode-extract (with LZFSE bvxn decmpfs frame overhead fix)
         shell: bash
         run: |
           set -euo pipefail
           cd tools/tart-xcode-extract
+          go mod download github.com/blacktop/go-apfs
+          APFS_SRC="$(go list -m -f '{{.Dir}}' github.com/blacktop/go-apfs)"
+          rm -rf /tmp/go-apfs-patched
+          cp -R "$APFS_SRC" /tmp/go-apfs-patched
+          chmod -R u+w /tmp/go-apfs-patched
+          python3 - /tmp/go-apfs-patched/reader.go << 'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          assert "readerChunkSize+1" in s, "readerChunkSize+1 not found"
+          s = s.replace("readerChunkSize+1", "readerChunkSize+4096")
+          p.write_text(s)
+          print("Patched go-apfs reader.go: readerChunkSize+1 -> readerChunkSize+4096")
+          PY
+          go mod edit -replace=github.com/blacktop/go-apfs=/tmp/go-apfs-patched
           CGO_ENABLED=1 go build -trimpath -o /tmp/tart-xcode-extract .
+          go mod edit -dropreplace=github.com/blacktop/go-apfs
           ls -lh /tmp/tart-xcode-extract
 
       - name: Resolve latest Xcode tag from MiniMillionaire GHCR
