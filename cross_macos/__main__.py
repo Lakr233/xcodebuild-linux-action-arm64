@@ -12,7 +12,7 @@ from .common import CrossMacOSError, get_input, log, parse_bool, register_cleanu
 from .package import PackageRequest, run_package
 from .signing import NotaryConfig, SigningConfig
 from .tools import DEFAULT_RCODESIGN_VERSION, provision_toolchain
-from .verify import verify_bundle, verify_dmg, verify_pkg, verify_xcframework
+from .verify import verify_bundle, verify_dmg, verify_macho_binary, verify_pkg, verify_xcframework
 from .wrappers import generate_toolchain_wrappers, run_codesign_shim, run_ld64_wrapper
 
 
@@ -170,6 +170,11 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         verify_pkg(target)
     elif suffix == ".xcframework":
         verify_xcframework(target)
+    elif target.is_file():
+        errors = verify_macho_binary(target, expected_arches=arches, require_signed=args.require_signed)
+        if errors:
+            raise CrossMacOSError("Mach-O verification failed:\n  - " + "\n  - ".join(errors))
+        log(f"Verified Mach-O {target.name}")
     else:
         verify_bundle(target, expected_arches=arches, require_signed=args.require_signed)
     return 0
@@ -241,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pkg.add_argument("--asc-private-key", default="")
     p_pkg.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None)
 
-    p_ver = sub.add_parser("verify", help="Verify a macOS .app, plugin, .dmg, .pkg, or .xcframework")
+    p_ver = sub.add_parser("verify", help="Verify a standalone Mach-O, macOS .app, plugin, .dmg, .pkg, or .xcframework")
     p_ver.add_argument("path")
     p_ver.add_argument("--arches", default="")
     p_ver.add_argument("--require-signed", action="store_true", default=False)

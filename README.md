@@ -114,6 +114,7 @@ Set `universal: "true"` to merge `arm64-binary` + `x64-binary` via `llvm-lipo` i
   - **`.xcframework` ([`cross_macos/xcframework.py`](cross_macos/xcframework.py))** & **`.icns` ([`cross_macos/icns.py`](cross_macos/icns.py))**: pure-Python slice bundler (with `.zip` + SHA-256) and PNG -> ICNS encoder.
 - **Verification ([`cross_macos/verify.py`](cross_macos/verify.py))**: validates Mach-O headers/arches, `__LINKEDIT` final-segment invariant, `LC_CODE_SIGNATURE` embedded `CSMAGIC_EMBEDDED_SIGNATURE` (`0xFADE0CC0`) + `CodeDirectory` (`0xFADE0C02`), `_CodeSignature/CodeResources`, `rcodesign print-signature-info`, `Info.plist`, UDIF `koly`/`mish`, Flat `.pkg` XAR/BOM/CPIO, and `.xcframework` slices.
 - **Local CLI**: every step can also run directly via `python3 -m cross_macos setup|package|verify --help`.
+- **Standalone binaries**: run `python3 -m cross_macos verify dist/tool --arches arm64,x86_64` on Linux to require both slices of a universal executable or dylib. Add `--require-signed` to check embedded signature structure in each slice. This does not validate certificate trust, notarization or runtime behavior.
 
 ### `actions/setup` Inputs & Outputs
 
