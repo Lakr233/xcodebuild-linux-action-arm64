@@ -22,7 +22,7 @@ Replace REF with a reviewed commit.
     GOARCH=amd64 go build -o tool-amd64 ./cmd/tool
     GOARCH=arm64 go build -o tool-arm64 ./cmd/tool
     lipo -create tool-amd64 tool-arm64 -output tool
-    lipo -verify_arch x86_64 arm64 tool
+    lipo tool -verify_arch x86_64 arm64
 ```
 
 Sign the final executable after merging. The action does not import

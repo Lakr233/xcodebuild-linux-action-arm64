@@ -78,7 +78,7 @@ jobs:
           GOARCH=amd64 go build -o intel main.go
           GOARCH=arm64 go build -o apple main.go
           lipo -create intel apple -output demo
-          lipo -verify_arch x86_64 arm64 demo
+          lipo demo -verify_arch x86_64 arm64
       - uses: ./actions/verify
         if: runner.arch == 'X64'
         with:
