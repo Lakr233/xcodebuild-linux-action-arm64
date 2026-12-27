@@ -196,6 +196,7 @@ jobs:
           else
             gh release create "$REL_TAG" "${FILES[@]}" \
               --repo "${{ github.repository }}" \
+              --latest=false \
               --title "Xcode ${XVER} Headless Toolchain (${SRC_TAG})" \
               --notes "$NOTES"
           fi
