@@ -32,6 +32,16 @@ on:
         required: false
         default: "xcode-27.3-metal.tar.zst"
         type: string
+      toolchain-sha256:
+        description: "Optional SHA-256 of the primary release or URL archive (64 hex digits)."
+        required: false
+        default: ""
+        type: string
+      toolchain-extras-sha256:
+        description: "Optional SHA-256 of the companion release archive (64 hex digits)."
+        required: false
+        default: ""
+        type: string
       toolchain-url:
         description: "Direct URL to a trimmed Xcode .tar.zst when toolchain-mode=url."
         required: false
@@ -74,6 +84,8 @@ jobs:
           toolchain-tag: ${{ inputs.toolchain-tag }}
           toolchain-asset: ${{ inputs.toolchain-asset }}
           toolchain-extras-asset: ${{ inputs.toolchain-extras-asset }}
+          toolchain-sha256: ${{ inputs.toolchain-sha256 }}
+          toolchain-extras-sha256: ${{ inputs.toolchain-extras-sha256 }}
           toolchain-url: ${{ inputs.toolchain-url }}
           xcfetch-cookies-b64: ${{ secrets.XCFETCH_COOKIES_B64 }}
           command: ${{ inputs.command }}

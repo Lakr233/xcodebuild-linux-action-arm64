@@ -14,29 +14,50 @@ TOOLCHAIN_TAG="${TOOLCHAIN_TAG:-toolchain-xcode-27.3}"
 TOOLCHAIN_ASSET="${TOOLCHAIN_ASSET:-xcode-27.3-trimmed.tar.zst}"
 TOOLCHAIN_EXTRAS_ASSET="${TOOLCHAIN_EXTRAS_ASSET-xcode-27.3-metal.tar.zst}"
 
+primary_sha="${TOOLCHAIN_SHA256:-}"
+extras_sha="${TOOLCHAIN_EXTRAS_SHA256:-}"
+for digest in "$primary_sha" "$extras_sha"; do
+  if [[ -n "$digest" && ! "$digest" =~ ^[0-9A-Fa-f]{64}$ ]]; then
+    echo "Expected 64 hexadecimal digits for toolchain SHA-256" >&2
+    exit 2
+  fi
+done
+if [[ -n "$extras_sha" && ( "$TOOLCHAIN_MODE" != release || -z "$TOOLCHAIN_EXTRAS_ASSET" ) ]]; then
+  echo "toolchain-extras-sha256 requires a release extras asset" >&2
+  exit 2
+fi
+if [[ -n "$primary_sha" && "$TOOLCHAIN_MODE" == xcfetch ]]; then
+  echo "toolchain-sha256 requires release or url mode" >&2
+  exit 2
+fi
+
+# Keep the zero-disk streaming path unless the caller pins this archive.
+stage_archive() (
+  local expected="$1" archive
+  shift
+  if [[ -z "$expected" ]]; then
+    "$@" | zstd -d -T0 | tar -xf - -C "$ROOT"
+    return
+  fi
+  archive="$(mktemp)"
+  trap 'rm -f -- "$archive"' EXIT
+  "$@" > "$archive"
+  printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
+  zstd -d -T0 < "$archive" | tar -xf - -C "$ROOT"
+)
+
 if [ "$TOOLCHAIN_MODE" = "release" ]; then
-  echo "[fetch-toolchain] streaming ${TOOLCHAIN_ASSET} from ${TOOLCHAIN_REPO}@${TOOLCHAIN_TAG} into ${ROOT}..."
-  gh release download "$TOOLCHAIN_TAG" \
-    --repo "$TOOLCHAIN_REPO" \
-    --pattern "$TOOLCHAIN_ASSET" \
-    --output - \
-    | zstd -d -T0 \
-    | tar -xf - -C "$ROOT"
+  echo "[fetch-toolchain] staging ${TOOLCHAIN_ASSET} from ${TOOLCHAIN_REPO}@${TOOLCHAIN_TAG}..."
+  stage_archive "$primary_sha" gh release download "$TOOLCHAIN_TAG" \
+    --repo "$TOOLCHAIN_REPO" --pattern "$TOOLCHAIN_ASSET" --output -
   if [ -n "$TOOLCHAIN_EXTRAS_ASSET" ]; then
-    echo "[fetch-toolchain] streaming companion extras ${TOOLCHAIN_EXTRAS_ASSET} (Icon Composer / MetalToolchain)..."
-    gh release download "$TOOLCHAIN_TAG" \
-      --repo "$TOOLCHAIN_REPO" \
-      --pattern "$TOOLCHAIN_EXTRAS_ASSET" \
-      --output - \
-      | zstd -d -T0 \
-      | tar -xf - -C "$ROOT"
+    echo "[fetch-toolchain] staging companion extras ${TOOLCHAIN_EXTRAS_ASSET}..."
+    stage_archive "$extras_sha" gh release download "$TOOLCHAIN_TAG" \
+      --repo "$TOOLCHAIN_REPO" --pattern "$TOOLCHAIN_EXTRAS_ASSET" --output -
   fi
 elif [ "$TOOLCHAIN_MODE" = "url" ]; then
   : "${TOOLCHAIN_URL:?set TOOLCHAIN_URL when TOOLCHAIN_MODE=url}"
-  echo "[fetch-toolchain] streaming toolchain archive from URL into ${ROOT}..."
-  curl -fsSL "$TOOLCHAIN_URL" \
-    | zstd -d -T0 \
-    | tar -xf - -C "$ROOT"
+  stage_archive "$primary_sha" curl -fsSL "$TOOLCHAIN_URL"
 elif [ "$TOOLCHAIN_MODE" = "xcfetch" ]; then
   : "${XCFETCH_COOKIES_B64:?set XCFETCH_COOKIES_B64 when TOOLCHAIN_MODE=xcfetch}"
   : "${XCODE_VERSION:=Xcode 27.3}"
