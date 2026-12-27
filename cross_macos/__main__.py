@@ -271,6 +271,10 @@ def main(argv: list[str] | None = None) -> int:
     p_pkg.add_argument("--asc-private-key", default="")
     p_pkg.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None)
 
+    notary = sub.add_parser("notary-zip", help="Submit a signed CLI ZIP and wait without stapling")
+    notary.add_argument("archive", type=Path)
+    notary.add_argument("--api-key-path", required=True, type=Path)
+
     p_ver = sub.add_parser("verify", help="Verify a standalone Mach-O, macOS .app, plugin, .dmg, .pkg, or .xcframework")
     p_ver.add_argument("--expect-entitlements", metavar="PLIST",
                        help="Require matching top-level XML entitlement values in every Mach-O slice (structural only)")
@@ -288,6 +292,10 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_setup(parsed)
         if parsed.command == "package":
             return _cmd_package(parsed)
+        if parsed.command == "notary-zip":
+            from .signing import submit_notary_zip
+            print(submit_notary_zip(parsed.archive, parsed.api_key_path))
+            return 0
         if parsed.command == "verify":
             result = _cmd_verify(parsed)
             if parsed.check_linkage:

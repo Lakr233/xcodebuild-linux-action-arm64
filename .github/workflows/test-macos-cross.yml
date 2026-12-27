@@ -239,6 +239,22 @@ jobs:
             python3 -m cross_macos verify "$dest/GoDemo.app" --arches "$arch" --require-signed
           done
 
+      - name: Exercise ZIP submission with the real tool and an invalid offline key
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          umask 077
+          printf '{}' > "$work/invalid.json"
+          python3 -m zipfile -c "$work/demo.zip" /tmp/e2e/go/demo-arm64
+          rcodesign notary-submit --help > "$work/help"
+          grep -q -- '--wait' "$work/help"
+          grep -q -- '--api-key-path' "$work/help"
+          if python3 -m cross_macos notary-zip "$work/demo.zip" --api-key-path "$work/invalid.json" 2>"$work/error"; then
+            exit 1
+          fi
+          grep -q 'No submission ID reported' "$work/error"
+
       - name: Package VST3 plugin + Flat pkg + XCFramework
         id: pkg-plugin
         uses: ./actions/package

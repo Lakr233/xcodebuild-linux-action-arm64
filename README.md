@@ -172,6 +172,21 @@ Outputs: `app-path`, `app-paths`, `dmg-paths`, `dmg-arm64-path`, `dmg-x64-path`,
 
 ---
 
+### Submit a signed CLI ZIP
+
+Run from this checkout in a trusted release job with rcodesign on PATH.
+Package an already signed executable and provide a caller-managed unified
+JSON key from `rcodesign encode-app-store-connect-api-key` in a private
+temporary directory. Delete it in an always-run cleanup step.
+
+    zip -j tool.zip dist/tool
+    python3 -m cross_macos notary-zip tool.zip --api-key-path "$KEY_FILE"
+
+The command waits for Apple, prints the submission UUID on success and
+sets the step output `submission-id` when available. It never staples a ZIP.
+It expects rcodesign's "created submission ID" diagnostic (0.29.0).
+On timeout or missing ID, check submission history before resubmitting.
+
 ## 2. Headless Apple `xcodebuild` & `swift test` via iDroid (`action.yml`)
 
 Runs unmodified **Xcode 27.3 (`27C47`)** (`iPhoneOS 27.3`, `MacOSX 27.3`, `Metal.xctoolchain`, `ictool`) on `ubuntu-24.04-arm` via [`tiann/iDroid`](https://github.com/tiann/iDroid) with transparent guest networking (`curl`, `git`, `URLSession`, SwiftPM).

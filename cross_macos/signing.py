@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+import subprocess
+import zipfile
+from uuid import UUID
 import os
 import shutil
 import stat
@@ -20,6 +24,7 @@ from .common import (
     mask_secret,
     register_cleanup_path,
     run_cmd,
+    set_output,
 )
 from .macho import is_macho_file
 
@@ -315,3 +320,28 @@ def notarize_and_staple(artifact_path: Path, cfg: NotaryConfig) -> None:
             str(artifact_path),
         ]
     )
+
+
+def submit_notary_zip(archive: Path, key: Path) -> str:
+    """Wait for an existing ZIP without stapling or logging service output."""
+    if archive.suffix.lower() != ".zip" or not zipfile.is_zipfile(archive):
+        raise CrossMacOSError("Expected a ZIP archive")
+    if not key.is_file():
+        raise CrossMacOSError("Expected a unified App Store Connect key file")
+    result = subprocess.run(
+        [_resolve_rcodesign(os.environ.get("MACOS_CROSS_RCODESIGN", "rcodesign")), "notary-submit", "--api-key-path", str(key.resolve()),
+         "--wait", str(archive.resolve())],
+        capture_output=True, text=True,
+    )
+    match = re.search(r"created submission ID: ([0-9a-fA-F-]{36})\b",
+                      result.stderr + "\n" + result.stdout)
+    if not match:
+        raise CrossMacOSError("No submission ID reported. Check Apple submission history before retrying.")
+    try:
+        submission = str(UUID(match[1]))
+    except ValueError as exc:
+        raise CrossMacOSError("Invalid submission ID from rcodesign") from exc
+    set_output("submission-id", submission)
+    if result.returncode:
+        raise CrossMacOSError(f"Notarization failed or timed out for {submission}")
+    return submission
