@@ -1,0 +1,1 @@
+Run `python3 -m cross_macos.bottle "$HTTPS_URL" "$SHA256" arm64 ./new-directory` from the checkout with Python 3.12+. Use a directly downloadable relocatable tar.gz bottle and a separate destination per architecture. The helper checks CPU slices and preserves the archive layout. Supply dependencies, search paths and relocation separately. It never executes formulae.
