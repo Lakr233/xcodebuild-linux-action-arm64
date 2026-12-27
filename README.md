@@ -129,6 +129,20 @@ With Python 3.11+ and no SDK setup, check a downloaded artifact in its own job. 
     require-signed: "true"
 ```
 
+### Check prebuilt dynamic libraries before packaging
+
+For dependencies supplied by a package manager, verify the download against
+a trusted SHA-256 pin in the calling workflow and stage each target separately.
+Point `actions/verify` at the actual Mach-O dylib, with `arches` set to the
+target architecture. An architecture match alone does not check install names,
+resolve transitive dependencies or relocate libraries.
+
+When using `actions/package` with `frameworks-dir`, stage libraries containing
+**all** requested slices. For example, a universal app needs a dylib containing
+both arm64 and x86_64. Two same-named thin dylibs from separate downloads
+cannot simply be copied over one another. Check relative runpaths on the
+finished main executable with `python3 -m cross_macos verify PATH --check-linkage`.
+
 ### `actions/setup` Inputs & Outputs
 
 | Input | Default | Description |
