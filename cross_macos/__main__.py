@@ -163,6 +163,10 @@ def _cmd_package(args: argparse.Namespace) -> int:
 
 def _cmd_verify(args: argparse.Namespace) -> int:
     target = Path(args.path).resolve()
+    if args.expect_entitlements and (not target.is_file() or target.suffix.lower() in (".pkg", ".dmg", ".xcframework")):
+        raise CrossMacOSError("--expect-entitlements requires a Mach-O file")
+    if args.expect_entitlements:
+        args.require_signed = True
     arches = {a.strip() for a in args.arches.split(",") if a.strip()} if args.arches else None
     suffix = target.suffix.lower()
     if suffix == ".dmg":
@@ -175,6 +179,9 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         errors = verify_macho_binary(target, expected_arches=arches, require_signed=args.require_signed)
         if errors:
             raise CrossMacOSError("Mach-O verification failed:\n  - " + "\n  - ".join(errors))
+        if args.expect_entitlements:
+            from .entitlements import check_entitlements
+            check_entitlements(target, args.expect_entitlements)
         log(f"Verified Mach-O {target.name}")
     else:
         verify_bundle(target, expected_arches=arches, require_signed=args.require_signed)
@@ -249,6 +256,8 @@ def main(argv: list[str] | None = None) -> int:
     p_pkg.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None)
 
     p_ver = sub.add_parser("verify", help="Verify a standalone Mach-O, macOS .app, plugin, .dmg, .pkg, or .xcframework")
+    p_ver.add_argument("--expect-entitlements", metavar="PLIST",
+                       help="Require matching top-level XML entitlement values in every Mach-O slice (structural only)")
     p_ver.add_argument("path")
     p_ver.add_argument("--arches", default="")
     p_ver.add_argument("--require-signed", action="store_true", default=False)
