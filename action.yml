@@ -1,6 +1,9 @@
 name: "Apple xcodebuild on ARM64 Linux (iDroid)"
-description: "Provision a headless macOS 27.2.1 rootfs + Apple Xcode toolchain on ARM64 Linux via tiann/iDroid and optionally prepare SwiftPM deps and run xcodebuild/swift test."
+description: "Run headless Apple xcodebuild & swift test on ARM64 Linux via iDroid, plus Linux-native macOS signing and packaging."
 author: "owngoal-dev"
+branding:
+  icon: "smartphone"
+  color: "blue"
 
 inputs:
   work-dir:
