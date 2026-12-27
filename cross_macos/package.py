@@ -11,7 +11,8 @@ from xml.parsers.expat import ExpatError
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .common import CrossMacOSError, ensure_executable, log, run_cmd, set_output
+from .archives import write_bundle_archive
+from .common import CrossMacOSError, ensure_executable, log, run_cmd, set_output, sha256_file
 from .dmg import create_udzo_dmg
 from .icns import build_icns
 from .macho import MH_DYLIB, inspect_macho
@@ -41,6 +42,7 @@ class PackageRequest:
     out_dir: str = "dist-macos"
     strip_symbols: bool = True
     extract_dsym: bool = False
+    archive_format: str = ""
     build_dmg: bool = True
     dmg_out: str = ""
     build_pkg: bool = False
@@ -282,6 +284,12 @@ def run_package(req: PackageRequest) -> dict[str, str]:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     outputs: dict[str, str] = {}
+    if req.archive_format not in ("", "zip", "tar.gz"):
+        raise CrossMacOSError("archive-format must be zip or tar.gz")
+    if req.archive_format and not (req.app_bundle or req.arm64_binary or req.x64_binary):
+        raise CrossMacOSError("archive-format requires a bundle or binary")
+    archive_paths: list[str] = []
+    archive_checksums: list[str] = []
     app_paths: list[str] = []
     dmg_paths: list[str] = []
     pkg_paths: list[str] = []
@@ -395,6 +403,12 @@ def run_package(req: PackageRequest) -> dict[str, str]:
             app_paths.append(str(dest_bundle))
             built_bundles.append((label, expected_arches, dest_bundle))
 
+            if req.archive_format:
+                target = out_dir / f"{req.app_name}-{req.version}-{label}.{req.archive_format}"
+                write_bundle_archive(dest_bundle, target)
+                archive_paths.append(str(target))
+                archive_checksums.append(sha256_file(target))
+
             # DMG
             if req.build_dmg and req.bundle_type != "framework":
                 if req.dmg_out and len(variants) == 1:
@@ -458,6 +472,9 @@ def run_package(req: PackageRequest) -> dict[str, str]:
         outputs["xcframework-zip-path"] = str(zip_path or "")
         outputs["xcframework-checksum"] = checksum
 
+    if archive_paths:
+        outputs["archive-paths"] = "\n".join(archive_paths)
+        outputs["archive-checksums"] = "\n".join(archive_checksums)
     outputs["app-path"] = app_paths[0] if app_paths else ""
     outputs["app-paths"] = "\n".join(app_paths)
     outputs["dmg-paths"] = "\n".join(dmg_paths)
