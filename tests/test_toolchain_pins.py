@@ -54,3 +54,14 @@ class ToolchainPins(unittest.TestCase):
     def test_unused_pins(self):
         self.stage(False, "", TOOLCHAIN_MODE="xcfetch", TOOLCHAIN_SHA256="0" * 64)
         self.stage(False, "", TOOLCHAIN_EXTRAS_ASSET="", TOOLCHAIN_EXTRAS_SHA256="0" * 64)
+
+    def test_private_cache(self):
+        with tempfile.TemporaryDirectory() as cache:
+            digest = hashlib.sha256(b"primary").hexdigest()
+            target = Path(cache) / (digest + ".tar.zst")
+            for stale in (None, b"primary", b"corrupt"):
+                if stale:
+                    target.write_bytes(stale)
+                self.stage(True, "primary", TOOLCHAIN_MODE="url", TOOLCHAIN_SHA256=digest,
+                           TOOLCHAIN_CACHE_DIR=cache)
+                self.assertEqual(target.read_bytes(), b"primary")

@@ -39,10 +39,27 @@ stage_archive() (
     "$@" | zstd -d -T0 | tar -xf - -C "$ROOT"
     return
   fi
-  archive="$(mktemp)"
+  local cache="${TOOLCHAIN_CACHE_DIR:-}" cached
+  if [[ -n "$cache" ]]; then
+    umask 077
+    mkdir -p "$cache"
+    cached="$cache/$expected.tar.zst"
+    if [[ -f "$cached" && ! -L "$cached" ]] && printf '%s  %s\n' "$expected" "$cached" | sha256sum --check -; then
+      zstd -d -T0 < "$cached" | tar -xf - -C "$ROOT"
+      return
+    fi
+    archive="$(mktemp "$cache/.download.XXXXXXXX")"
+  else
+    archive="$(mktemp)"
+  fi
   trap 'rm -f -- "$archive"' EXIT
   "$@" > "$archive"
   printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
+  if [[ -n "$cache" ]]; then
+    mv -f -- "$archive" "$cached"
+    trap - EXIT
+    archive="$cached"
+  fi
   zstd -d -T0 < "$archive" | tar -xf - -C "$ROOT"
 )
 
