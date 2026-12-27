@@ -134,7 +134,7 @@ jobs:
           cargo build --manifest-path /tmp/e2e/rust/Cargo.toml --release --target aarch64-apple-darwin
           cargo build --manifest-path /tmp/e2e/rust/Cargo.toml --release --target x86_64-apple-darwin
 
-      - name: Build Go CGO macOS binaries (arm64 & x86_64)
+      - name: Build Go CGO binaries with Cocoa and CoreFoundation (arm64 & x86_64)
         run: |
           set -euo pipefail
           mkdir -p /tmp/e2e/go
@@ -145,12 +145,25 @@ jobs:
           cat << 'EOF' > /tmp/e2e/go/main.go
           package main
           /*
-          #include <stdlib.h>
-          static int answer(void) { return 42; }
+          #cgo darwin LDFLAGS: -framework Cocoa -framework CoreFoundation
+          int screenCount(void);
           */
           import "C"
           import "fmt"
-          func main() { fmt.Println(int(C.answer())) }
+          func main() { fmt.Println(int(C.screenCount())) }
+          EOF
+          cat << 'EOF' > /tmp/e2e/go/screens.m
+          #import <Cocoa/Cocoa.h>
+          #import <CoreFoundation/CoreFoundation.h>
+
+          int screenCount(void) {
+              @autoreleasepool {
+                  if (@available(macOS 14.0, *)) {
+                      return (int)CFArrayGetCount((CFArrayRef)[NSScreen screens]);
+                  }
+                  return 0;
+              }
+          }
           EOF
           (cd /tmp/e2e/go && macos-go-arm64 build -o /tmp/e2e/go/demo-arm64 .)
           (cd /tmp/e2e/go && macos-go-x64 build -o /tmp/e2e/go/demo-x64 .)
