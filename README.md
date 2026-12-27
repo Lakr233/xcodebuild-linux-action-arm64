@@ -52,6 +52,7 @@ jobs:
 ### What `actions/setup` Provides
 
 - **On-the-fly Apple CLT SDK** (`MacOSX.sdk` + `libclang_rt.osx.a`): streamed directly from Apple's public Software Update CDN (`accept-apple-sdk-license: "true"`), or loaded from `sdk-archive-url` / `local-sdk-path`. Ephemeral SDK files are automatically scrubbed by `dist/post.mjs` on teardown.
+- **Pin a custom SDK archive**: set `sdk-archive-sha256` (CLI: `--sdk-archive-sha256`) to a trusted 64-digit hex digest alongside `sdk-archive-url`. Each pinned run downloads the archive, checks it before extraction, and uses a fresh directory instead of reusing an unpacked SDK. Omit `local-sdk-path` when pinning.
 - **LLVM + `ld64.lld` + `rcodesign` + `codesign` shim**:
   - `macos-arm64-clang`, `macos-arm64-clang++`, `macos-x86_64-clang`, `macos-x86_64-clang++`, `macos-ld64-{arm64,x86_64}`, `macos-{ar,ranlib,strip,lipo,dsymutil}`
   - `macos-go-arm64` / `macos-go-x64` (`CGO_ENABLED=1` with automatic `-ldflags=-w` for `__LINKEDIT` hygiene)

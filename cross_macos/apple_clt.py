@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator
 
-from .common import CrossMacOSError, log, run_cmd
+from .common import CrossMacOSError, log, run_cmd, sha256_file
 from .macho import inspect_archive_arches
 
 USER_AGENT = "SoftwareUpdate/1.0"
@@ -47,6 +47,7 @@ class SdkBundle:
     clang_rt_path: Path | None
     clang_rt_arches: set[str]
     from_cache: bool = False
+    staging_dir: Path | None = None
 
 
 @dataclass
@@ -472,7 +473,7 @@ def _stream_extract_pkg(
         return extract_cpio_stream(chunks, dest_dir, map_path=map_path, stop_when=stop_when)
 
 
-def _extract_archive_url(url: str, cache_dir: Path) -> SdkBundle:
+def _extract_archive_url(url: str, cache_dir: Path, expected_sha256: str = "") -> SdkBundle:
     log(f"Downloading custom SDK archive from {url} ...")
     cache_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="macos-sdk-dl-") as tmp:
@@ -481,6 +482,11 @@ def _extract_archive_url(url: str, cache_dir: Path) -> SdkBundle:
         archive = tmp_path / fname
         with _http_open(url, timeout=300) as resp, archive.open("wb") as out:
             shutil.copyfileobj(resp, out, length=1024 * 1024)
+
+        if expected_sha256:
+            actual = sha256_file(archive)
+            if actual != expected_sha256:
+                raise CrossMacOSError(f"SDK archive SHA-256 mismatch: expected {expected_sha256}, got {actual}")
 
         extract_root = cache_dir / "extracted"
         extract_root.mkdir(parents=True, exist_ok=True)
@@ -508,9 +514,26 @@ def fetch_or_locate_sdk(
     accept_apple_sdk_license: bool = False,
     local_sdk_path: str = "",
     sdk_archive_url: str = "",
+    sdk_archive_sha256: str = "",
     sdk_version: str = "latest-universal",
 ) -> SdkBundle:
     """Resolve MacOSX.sdk + optional libclang_rt.osx.a from local path, archive URL, cache, or Apple CDN."""
+    if sdk_archive_sha256:
+        if not sdk_archive_url or local_sdk_path:
+            raise CrossMacOSError("sdk-archive-sha256 requires sdk-archive-url without local-sdk-path")
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", sdk_archive_sha256):
+            raise CrossMacOSError("sdk-archive-sha256 must contain exactly 64 hexadecimal digits")
+        # Keep pinned extractions and their teardown separate from existing cache entries.
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix="verified-", dir=cache_dir))
+        try:
+            sdk = _extract_archive_url(sdk_archive_url, staging, sdk_archive_sha256.lower())
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        sdk.staging_dir = staging
+        return sdk
+
     if local_sdk_path:
         local = Path(local_sdk_path).expanduser().resolve()
         sdk_path = _find_sdk_in_tree(local)
