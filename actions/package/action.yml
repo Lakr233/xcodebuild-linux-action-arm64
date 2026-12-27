@@ -49,6 +49,10 @@ inputs:
     description: "Optional directory whose contents are copied into Contents/Resources."
     required: false
     default: ""
+  frameworks-dir:
+    description: "Directory of .framework bundles and .dylib files to embed before signing a generated app."
+    required: false
+    default: ""
   icon-path:
     description: "Optional .png or .icns icon path embedded as Contents/Resources/AppIcon.icns."
     required: false

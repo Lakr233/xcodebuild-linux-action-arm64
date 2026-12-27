@@ -136,6 +136,7 @@ def _cmd_package(args: argparse.Namespace) -> int:
         universal=pick_bool(args.universal, "universal", False),
         app_bundle=pick(args.app_bundle, "app-bundle"),
         resources_dir=pick(args.resources_dir, "resources-dir"),
+        frameworks_dir=pick(args.frameworks_dir, "frameworks-dir"),
         icon_path=pick(args.icon_path, "icon-path"),
         info_plist_extra=pick(args.info_plist_extra, "info-plist-extra"),
         out_dir=pick(args.out_dir, "out-dir", "dist-macos"),
@@ -211,6 +212,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pkg.add_argument("--universal", action=argparse.BooleanOptionalAction, default=None)
     p_pkg.add_argument("--app-bundle", default="")
     p_pkg.add_argument("--resources-dir", default="")
+    p_pkg.add_argument("--frameworks-dir", default="")
     p_pkg.add_argument("--icon-path", default="")
     p_pkg.add_argument("--info-plist-extra", default="")
     p_pkg.add_argument("--out-dir", default="")
