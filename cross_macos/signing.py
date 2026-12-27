@@ -256,8 +256,8 @@ def sign_artifact(artifact_path: Path, cfg: SigningConfig) -> None:
     if identity.lower() in ("none", "skip", "unsigned"):
         return
     is_adhoc = identity.lower() in ("adhoc", "-")
-    if is_adhoc and artifact_path.suffix.lower() in (".pkg", ".dmg"):
-        # Flat .pkg and .dmg installer signatures require a real Developer ID certificate
+    if is_adhoc and artifact_path.suffix.lower() in (".pkg", ".dmg", ".xcframework"):
+        # Flat .pkg, .dmg, and .xcframework signatures require a Developer ID certificate
         log(f"Skipping ad-hoc signature on {artifact_path.name} (requires Developer ID certificate)")
         return
     rcodesign = _resolve_rcodesign(cfg.rcodesign_bin)

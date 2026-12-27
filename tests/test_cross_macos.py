@@ -244,6 +244,14 @@ class TestWrappers(unittest.TestCase):
         )
         self.assertEqual(translate_codesign_args(["-v", "--deep", "My.app"]), ["verify", "My.app"])
         self.assertEqual(translate_codesign_args(["-d", "-v", "My.app"]), ["print-signature-info", "My.app"])
+        with tempfile.TemporaryDirectory() as td:
+            app = Path(td) / "Real.app"
+            (app / "Contents/MacOS").mkdir(parents=True)
+            exe = app / "Contents/MacOS/Real"
+            exe.write_bytes(b"macho")
+            with (app / "Contents/Info.plist").open("wb") as fh:
+                plistlib.dump({"CFBundleExecutable": "Real"}, fh)
+            self.assertEqual(translate_codesign_args(["-v", str(app)]), ["verify", str(exe)])
 
 
 class TestPackagingFormats(unittest.TestCase):

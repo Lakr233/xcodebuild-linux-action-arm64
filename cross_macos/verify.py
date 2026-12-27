@@ -101,19 +101,30 @@ def verify_bundle(
             )
 
     # Scan all Mach-O binaries inside the bundle for __LINKEDIT and signature hygiene
+    macho_files: list[Path] = []
     for root, _dirs, files in os.walk(bundle_path):
         for fname in files:
             fp = Path(root) / fname
             if fp.is_symlink() or not is_macho_file(fp):
                 continue
+            macho_files.append(fp)
             errors.extend(verify_macho_binary(fp, require_signed=require_signed))
 
     if require_signed:
+        code_res = (
+            bundle_path / "Versions" / "A" / "_CodeSignature" / "CodeResources"
+            if is_framework and (bundle_path / "Versions" / "A").is_dir()
+            else bundle_path / "Contents" / "_CodeSignature" / "CodeResources"
+        )
+        if not code_res.is_file():
+            errors.append(f"{bundle_path.name}: missing _CodeSignature/CodeResources")
         rc = rcodesign_bin if Path(rcodesign_bin).is_file() else (shutil.which(rcodesign_bin) or "")
         if rc:
-            proc = run_cmd([rc, "verify", str(bundle_path)], check=False, capture=True)
-            if proc.returncode != 0:
-                errors.append(f"{bundle_path.name}: rcodesign verify failed: {(proc.stderr or proc.stdout).strip()}")
+            # rcodesign verify operates on Mach-O binaries (not bundle directories)
+            for mf in macho_files:
+                proc = run_cmd([rc, "verify", str(mf)], check=False, capture=True)
+                if proc.returncode != 0:
+                    errors.append(f"{mf.name}: rcodesign verify failed: {(proc.stderr or proc.stdout).strip()}")
 
     if errors:
         raise CrossMacOSError("Bundle verification failed:\n  - " + "\n  - ".join(errors))

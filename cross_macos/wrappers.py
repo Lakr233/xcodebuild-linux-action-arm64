@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import plistlib
 import shlex
 import subprocess
 import sys
@@ -131,6 +132,29 @@ def run_ld64_wrapper(argv: list[str]) -> int:
     return proc.returncode
 
 
+def _resolve_verify_macho_target(target: str) -> str:
+    """Resolve a .app / bundle / .framework directory to its main Mach-O for `rcodesign verify`."""
+    p = Path(target)
+    if not p.is_dir():
+        return target
+    plist_p = p / "Contents" / "Info.plist"
+    if plist_p.is_file():
+        try:
+            with plist_p.open("rb") as fh:
+                exe = plistlib.load(fh).get("CFBundleExecutable", "")
+            if exe:
+                cand = p / "Contents" / "MacOS" / exe
+                if cand.is_file():
+                    return str(cand)
+        except Exception:
+            pass
+    if p.suffix.lower() == ".framework":
+        for cand in (p / "Versions" / "Current" / p.stem, p / "Versions" / "A" / p.stem, p / p.stem):
+            if cand.is_file():
+                return str(cand)
+    return target
+
+
 def translate_codesign_args(raw_args: list[str]) -> list[str]:
     """Translate common Apple codesign(1) invocations to rcodesign subcommands."""
     verify_mode = False
@@ -194,7 +218,7 @@ def translate_codesign_args(raw_args: list[str]) -> list[str]:
     if display_mode:
         return ["print-signature-info", target]
     if verify_mode and identity is None:
-        return ["verify", target]
+        return ["verify", _resolve_verify_macho_target(target)]
     if remove_mode:
         # Ad-hoc re-sign is not removal; report unsupported cleanly
         raise CrossMacOSError("codesign shim: --remove-signature is not supported by rcodesign")
