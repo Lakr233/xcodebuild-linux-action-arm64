@@ -176,6 +176,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     target = Path(args.path).resolve()
     arches = {a.strip() for a in args.arches.split(",") if a.strip()} if args.arches else None
     suffix = target.suffix.lower()
+    if args.nested_arches and (not arches or not target.is_dir() or suffix == ".xcframework"):
+        raise CrossMacOSError("--nested-arches requires a bundle and --arches")
     if suffix == ".dmg":
         verify_dmg(target)
     elif suffix == ".pkg":
@@ -188,7 +190,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             raise CrossMacOSError("Mach-O verification failed:\n  - " + "\n  - ".join(errors))
         log(f"Verified Mach-O {target.name}")
     else:
-        verify_bundle(target, expected_arches=arches, require_signed=args.require_signed)
+        verify_bundle(target, expected_arches=arches, require_signed=args.require_signed,
+                      check_nested_arches=args.nested_arches)
     return 0
 
 
@@ -264,6 +267,8 @@ def main(argv: list[str] | None = None) -> int:
     p_ver = sub.add_parser("verify", help="Verify a standalone Mach-O, macOS .app, plugin, .dmg, .pkg, or .xcframework")
     p_ver.add_argument("path")
     p_ver.add_argument("--arches", default="")
+    p_ver.add_argument("--nested-arches", action="store_true",
+                       help="Require --arches on every Mach-O inside a bundle, including helpers")
     p_ver.add_argument("--require-signed", action="store_true", default=False)
 
     parsed = parser.parse_args(args_list)
