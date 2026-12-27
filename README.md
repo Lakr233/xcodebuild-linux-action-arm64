@@ -147,6 +147,7 @@ Key outputs & exported env vars: `sdk-path` (`SDKROOT`, `MACOSX_SDKROOT`), `sdk-
 | `build-dmg` / `dmg-out` | `"true"` / auto | Build pure-Python HFS+ UDIF (`UDZO`) `.dmg`. |
 | `frameworks-dir` | `""` | Embed a directory of dynamic `.framework` bundles and `.dylib` files in a generated app’s `Contents/Frameworks` before signing. Relative links must stay inside the directory. Each library must include all requested architectures. Configure install names and runpaths when linking. For prebuilt apps, embed dependencies before passing `app-bundle`. |
 | `build-pkg` / `pkg-install-location` / `pkg-scripts-dir` | `"false"` / auto / `""` | Build pure-Python Flat `.pkg` installer. |
+| `xcframework-slices` option | optional | Append `;modulemap=path/to/custom.modulemap` to a slice with `;headers=include` to install Headers/module.modulemap. Omit when already present. |
 | `build-xcframework` / `xcframework-name` / `xcframework-slices` | `"false"` / auto / `""` | Build `.xcframework` + `.zip` + SHA-256 checksum. |
 | `codesign-identity` / `p12-base64` / `p12-password` / `entitlements` / `hardened-runtime` / `timestamp` | `"adhoc"` / `""` / ... | Bottom-up `rcodesign` signing (`"adhoc"`, `"none"`, or Developer ID `.p12`). |
 | `installer-identity` / `installer-p12-base64` / `installer-p12-password` | `""` | Optional Developer ID Installer `.p12` for Flat `.pkg`. |

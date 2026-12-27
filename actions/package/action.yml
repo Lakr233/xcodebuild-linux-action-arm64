@@ -106,7 +106,7 @@ inputs:
     required: false
     default: ""
   xcframework-slices:
-    description: "Newline-separated slice specs: '<path>[;headers=<dir>][;platform=<plat>][;variant=<var>][;dsym=<path>]'."
+    description: "Newline-separated slice specs: '<path>[;headers=<dir>][;modulemap=<file>][;platform=<plat>][;variant=<var>][;dsym=<path>]'."
     required: false
     default: ""
   codesign-identity:

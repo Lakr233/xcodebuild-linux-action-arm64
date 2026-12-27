@@ -19,6 +19,7 @@ class SliceSpec:
     platform: str = ""          # macos, ios, tvos, watchos, xros
     platform_variant: str = ""  # simulator, maccatalyst, or ""
     dsym_path: Path | None = None
+    modulemap_path: Path | None = None
 
 
 def _detect_slice_binary(lib_path: Path) -> Path:
@@ -83,6 +84,7 @@ def parse_slice_spec_string(spec: str) -> SliceSpec:
     if not parts:
         raise CrossMacOSError(f"Empty XCFramework slice spec: {spec!r}")
     lib = Path(parts[0])
+    modulemap = None
     headers: Path | None = None
     plat = ""
     variant = ""
@@ -95,13 +97,15 @@ def parse_slice_spec_string(spec: str) -> SliceSpec:
         v = v.strip()
         if k == "headers" and v:
             headers = Path(v)
+        elif k == "modulemap" and v:
+            modulemap = Path(v)
         elif k == "platform":
             plat = v
         elif k == "variant":
             variant = v
         elif k == "dsym" and v:
             dsym = Path(v)
-    return SliceSpec(library_path=lib, headers_path=headers, platform=plat, platform_variant=variant, dsym_path=dsym)
+    return SliceSpec(library_path=lib, headers_path=headers, platform=plat, platform_variant=variant, dsym_path=dsym, modulemap_path=modulemap)
 
 
 def create_xcframework(
@@ -151,9 +155,18 @@ def create_xcframework(
         if variant:
             entry["SupportedPlatformVariant"] = variant
 
-        if sl.headers_path and sl.headers_path.is_dir():
+        if sl.modulemap_path and (not sl.headers_path or not sl.modulemap_path.is_file()):
+            raise CrossMacOSError("modulemap requires a file and a headers directory")
+        if sl.headers_path:
+            if not sl.headers_path.is_dir():
+                raise CrossMacOSError(f"Missing headers directory: {sl.headers_path}")
             dest_hdr = slice_dir / "Headers"
             shutil.copytree(sl.headers_path, dest_hdr, symlinks=True)
+            if sl.modulemap_path:
+                dest_map = dest_hdr / "module.modulemap"
+                if dest_map.exists() or dest_map.is_symlink():
+                    raise CrossMacOSError("Remove module.modulemap from headers or omit modulemap")
+                shutil.copy2(sl.modulemap_path, dest_map)
             entry["HeadersPath"] = "Headers"
 
         if sl.dsym_path and sl.dsym_path.exists():
