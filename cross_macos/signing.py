@@ -198,25 +198,32 @@ def _stage_notary_key(cfg: NotaryConfig) -> Path:
     return api_json
 
 
+def _stage_p12_password(p12_password: str) -> Path:
+    mask_secret(p12_password)
+    sec_dir = Path(tempfile.mkdtemp(prefix="macos-cross-sec-"))
+    os.chmod(sec_dir, 0o700)
+    register_cleanup_path(sec_dir)
+    pw_path = sec_dir / "p12.pass"
+    atomic_write_text(pw_path, p12_password, mode=0o600)
+    return pw_path
+
+
 def _sign_single(
     target: Path,
     *,
     rcodesign: str,
     p12_path: Path | None,
-    p12_password: str,
+    p12_password_file: Path | None,
     hardened_runtime: bool,
     entitlements_path: str,
     timestamp: bool,
     is_outer: bool,
 ) -> None:
     cmd = [rcodesign, "sign"]
-    redact: list[str] = []
     if p12_path is not None:
         cmd.extend(["--p12-file", str(p12_path)])
-        if p12_password:
-            mask_secret(p12_password)
-            cmd.extend(["--p12-password", p12_password])
-            redact.append(p12_password)
+        if p12_password_file is not None:
+            cmd.extend(["--p12-password-file", str(p12_password_file)])
         if timestamp:
             cmd.extend(["--timestamp-url", "http://timestamp.apple.com/ts01"])
     if hardened_runtime:
@@ -224,7 +231,7 @@ def _sign_single(
     if is_outer and entitlements_path:
         cmd.extend(["--entitlements-xml-path", entitlements_path])
     cmd.append(str(target))
-    run_cmd(cmd, redact=redact)
+    run_cmd(cmd)
 
 
 def sign_bundle(bundle_path: Path, cfg: SigningConfig) -> None:
@@ -241,8 +248,11 @@ def sign_bundle(bundle_path: Path, cfg: SigningConfig) -> None:
 
     is_adhoc = identity.lower() in ("adhoc", "-")
     p12_path: Path | None = None
+    p12_pw_file: Path | None = None
     if not is_adhoc:
         p12_path = _certificate_path(cfg)
+        if cfg.p12_password:
+            p12_pw_file = _stage_p12_password(cfg.p12_password)
 
     targets = collect_bottom_up_targets(bundle_path)
     log(f"Signing {bundle_path.name} bottom-up ({len(targets)} target(s), mode={'adhoc' if is_adhoc else 'developer-id'})")
@@ -252,7 +262,7 @@ def sign_bundle(bundle_path: Path, cfg: SigningConfig) -> None:
             target,
             rcodesign=rcodesign,
             p12_path=p12_path,
-            p12_password=cfg.p12_password,
+            p12_password_file=p12_pw_file,
             hardened_runtime=cfg.hardened_runtime or (not is_adhoc),
             entitlements_path=cfg.entitlements_path,
             timestamp=cfg.timestamp and (not is_adhoc),
@@ -272,11 +282,12 @@ def sign_artifact(artifact_path: Path, cfg: SigningConfig) -> None:
         return
     rcodesign = _resolve_rcodesign(cfg.rcodesign_bin)
     p12_path = None if is_adhoc else _certificate_path(cfg)
+    p12_pw_file = _stage_p12_password(cfg.p12_password) if (p12_path and cfg.p12_password) else None
     _sign_single(
         artifact_path,
         rcodesign=rcodesign,
         p12_path=p12_path,
-        p12_password=cfg.p12_password,
+        p12_password_file=p12_pw_file,
         hardened_runtime=False,
         entitlements_path="",
         timestamp=cfg.timestamp and (not is_adhoc),

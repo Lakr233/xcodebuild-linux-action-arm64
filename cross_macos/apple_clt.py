@@ -19,6 +19,7 @@ import stat
 import struct
 import tarfile
 import tempfile
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
@@ -313,7 +314,20 @@ def extract_cpio_stream(
 # Apple Software Update catalog discovery
 # ---------------------------------------------------------------------------
 
+def _sanitize_url_for_log(url: str) -> str:
+    """Strip credentials, query parameters, and fragments before logging a URL."""
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ""
+    if parsed.port:
+        host = f"{host}:{parsed.port}"
+    return urllib.parse.urlunsplit((parsed.scheme, host, parsed.path, "", ""))
+
+
 def _http_open(url: str, timeout: int = 60):
+    parsed = urllib.parse.urlsplit(url)
+    scheme = parsed.scheme.lower()
+    if scheme != "https" and not (scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")):
+        raise CrossMacOSError(f"Unsupported URL scheme (expected https): {parsed.scheme!r}")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     return urllib.request.urlopen(req, timeout=timeout)
 
@@ -473,12 +487,48 @@ def _stream_extract_pkg(
         return extract_cpio_stream(chunks, dest_dir, map_path=map_path, stop_when=stop_when)
 
 
+def _safe_extract_zip(archive: Path, extract_root: Path) -> None:
+    """Extract a ZIP archive while blocking ZipSlip path traversal and escaping symlinks."""
+    root = extract_root.resolve()
+    with zipfile.ZipFile(archive) as zf:
+        for info in zf.infolist():
+            name = info.filename
+            if name.startswith("/") or name.startswith("\\") or ".." in Path(name).parts:
+                raise CrossMacOSError(f"Unsafe path traversal in ZIP archive: {name!r}")
+            target = (root / name).resolve()
+            if target != root and root not in target.parents:
+                raise CrossMacOSError(f"ZIP entry escapes extraction root: {name!r}")
+            mode = info.external_attr >> 16
+            if stat.S_ISLNK(mode):
+                link_target = zf.read(info).decode("utf-8", errors="replace")
+                if os.path.isabs(link_target):
+                    raise CrossMacOSError(f"Unsafe absolute symlink in ZIP archive: {name!r}")
+                resolved_link = (target.parent / link_target).resolve()
+                if resolved_link != root and root not in resolved_link.parents:
+                    raise CrossMacOSError(f"Symlink escapes extraction root in ZIP archive: {name!r}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists() or target.is_symlink():
+                    target.unlink()
+                os.symlink(link_target, target)
+            elif info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, "r") as src_fh, target.open("wb") as dst_fh:
+                    shutil.copyfileobj(src_fh, dst_fh, length=1024 * 1024)
+                perm = stat.S_IMODE(mode)
+                if perm:
+                    os.chmod(target, perm)
+
+
 def _extract_archive_url(url: str, cache_dir: Path, expected_sha256: str = "") -> SdkBundle:
-    log(f"Downloading custom SDK archive from {url} ...")
+    safe_url = _sanitize_url_for_log(url)
+    log(f"Downloading custom SDK archive from {safe_url} ...")
     cache_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="macos-sdk-dl-") as tmp:
         tmp_path = Path(tmp)
-        fname = url.split("?", 1)[0].rsplit("/", 1)[-1] or "sdk-archive"
+        raw_name = Path(urllib.parse.urlsplit(url).path).name
+        fname = raw_name if raw_name not in ("", ".", "..") else "sdk-archive"
         archive = tmp_path / fname
         with _http_open(url, timeout=300) as resp, archive.open("wb") as out:
             shutil.copyfileobj(resp, out, length=1024 * 1024)
@@ -492,8 +542,7 @@ def _extract_archive_url(url: str, cache_dir: Path, expected_sha256: str = "") -
         extract_root.mkdir(parents=True, exist_ok=True)
         lower = fname.lower()
         if lower.endswith(".zip"):
-            with zipfile.ZipFile(archive) as zf:
-                zf.extractall(extract_root)
+            _safe_extract_zip(archive, extract_root)
         elif lower.endswith(".tar.zst") or lower.endswith(".tzst"):
             run_cmd(["tar", "--zstd", "-xf", str(archive), "-C", str(extract_root)])
         else:
@@ -502,7 +551,7 @@ def _extract_archive_url(url: str, cache_dir: Path, expected_sha256: str = "") -
 
     sdk_path = _find_sdk_in_tree(cache_dir)
     if not sdk_path:
-        raise CrossMacOSError(f"No valid MacOSX.sdk found inside archive {url}")
+        raise CrossMacOSError(f"No valid MacOSX.sdk found inside archive {safe_url}")
     rt = _find_clang_rt_in_tree(cache_dir)
     arches = inspect_archive_arches(rt) if rt else set()
     return SdkBundle(sdk_path=sdk_path, sdk_version=_read_sdk_version(sdk_path), clang_rt_path=rt, clang_rt_arches=arches)
