@@ -170,6 +170,18 @@ Key outputs & exported env vars: `sdk-path` (`SDKROOT`, `MACOSX_SDKROOT`), `sdk-
 
 Outputs: `app-path`, `app-paths`, `dmg-paths`, `dmg-arm64-path`, `dmg-x64-path`, `dmg-universal-path`, `pkg-paths`, `dsym-paths`, `xcframework-path`, `xcframework-zip-path`, `xcframework-checksum`.
 
+### Use the final DMG outputs in release automation
+
+For a universal build, consume `dmg-universal-path`. For split builds, pair
+`dmg-arm64-path` and `dmg-x64-path` with their respective download URLs.
+Check that each expected output is present before publishing. Avoid guessing
+the architecture from the order of `dmg-paths` or from a filename glob.
+
+Compute SHA-256 on each final DMG after signing and any stapling.
+`archive-checksums` covers the app archives only. It cannot be reused for
+the DMG, even when the same app is inside. Keep distribution metadata
+and publishing credentials in the calling workflow.
+
 ---
 
 ## 2. Headless Apple `xcodebuild` & `swift test` via iDroid (`action.yml`)
