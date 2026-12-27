@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import os
 import plistlib
 import shutil
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from .archives import write_bundle_zip
 from .common import CrossMacOSError, log, sha256_file
 from .macho import inspect_archive_arches, inspect_macho, is_ar_archive, is_macho_file
 
@@ -181,28 +180,7 @@ def create_xcframework(
     checksum = ""
     if zip_output:
         zip_path = out_path.with_name(f"{out_path.name}.zip")
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-            base = out_path.parent
-            for root, dirs, files in os.walk(out_path):
-                dirs.sort()
-                files.sort()
-                for d in dirs:
-                    dp = Path(root) / d
-                    if dp.is_symlink():
-                        zi = zipfile.ZipInfo(dp.relative_to(base).as_posix())
-                        zi.create_system = 3
-                        zi.external_attr = (0o120777 << 16)
-                        zf.writestr(zi, os.readlink(dp))
-                for f in files:
-                    fp = Path(root) / f
-                    arc = fp.relative_to(base).as_posix()
-                    if fp.is_symlink():
-                        zi = zipfile.ZipInfo(arc)
-                        zi.create_system = 3
-                        zi.external_attr = (0o120777 << 16)
-                        zf.writestr(zi, os.readlink(fp))
-                    else:
-                        zf.write(fp, arc)
+        write_bundle_zip(out_path, zip_path)
         checksum = sha256_file(zip_path)
         log(f"Created {out_path.name} + {zip_path.name} (sha256={checksum[:16]}...)")
     else:

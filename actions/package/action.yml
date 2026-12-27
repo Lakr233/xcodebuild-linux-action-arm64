@@ -73,6 +73,10 @@ inputs:
     description: "Extract debug symbols via dsymutil and zip as .dSYM.zip."
     required: false
     default: "false"
+  archive-format:
+    description: "Optional bundle archive format (zip or tar.gz). Created after the signing step."
+    required: false
+    default: ""
   build-dmg:
     description: "Create a compressed HFS+ UDIF (UDZO) .dmg disk image."
     required: false
@@ -167,6 +171,10 @@ outputs:
     description: "Path to the primary packaged bundle."
   app-paths:
     description: "Newline-separated list of all packaged bundle paths."
+  archive-paths:
+    description: "Newline-separated bundle archive paths in app-paths order."
+  archive-checksums:
+    description: "Newline-separated SHA-256 digests in archive-paths order."
   dmg-paths:
     description: "Newline-separated list of generated .dmg paths."
   dmg-arm64-path:

@@ -142,6 +142,7 @@ def _cmd_package(args: argparse.Namespace) -> int:
         out_dir=pick(args.out_dir, "out-dir", "dist-macos"),
         strip_symbols=pick_bool(args.strip_symbols, "strip-symbols", True),
         extract_dsym=pick_bool(args.extract_dsym, "extract-dsym", False),
+        archive_format=pick(args.archive_format, "archive-format"),
         build_dmg=pick_bool(args.build_dmg, "build-dmg", True),
         dmg_out=pick(args.dmg_out, "dmg-out"),
         build_pkg=pick_bool(args.build_pkg, "build-pkg", False),
@@ -218,6 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pkg.add_argument("--out-dir", default="")
     p_pkg.add_argument("--strip-symbols", action=argparse.BooleanOptionalAction, default=None)
     p_pkg.add_argument("--extract-dsym", action=argparse.BooleanOptionalAction, default=None)
+    p_pkg.add_argument("--archive-format", choices=["zip", "tar.gz"], default="")
     p_pkg.add_argument("--build-dmg", action=argparse.BooleanOptionalAction, default=None)
     p_pkg.add_argument("--dmg-out", default="")
     p_pkg.add_argument("--build-pkg", action=argparse.BooleanOptionalAction, default=None)
