@@ -116,6 +116,18 @@ Set `universal: "true"` to merge `arm64-binary` + `x64-binary` via `llvm-lipo` i
 - **Local CLI**: every step can also run directly via `python3 -m cross_macos setup|package|verify --help`.
 - **Standalone binaries**: run `python3 -m cross_macos verify dist/tool --arches arm64,x86_64` on Linux to require both slices of a universal executable or dylib. Add `--require-signed` to check embedded signature structure in each slice. This does not validate certificate trust, notarization or runtime behavior.
 
+### Verify an existing binary on Ubuntu
+
+With Python 3.11+ and no SDK setup, check a downloaded artifact in its own job. Signature checks inspect structure only.
+
+```yaml
+- uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/verify@v1
+  with:
+    path: dist/tool
+    arches: arm64,x86_64
+    require-signed: "true"
+```
+
 ### `actions/setup` Inputs & Outputs
 
 | Input | Default | Description |
