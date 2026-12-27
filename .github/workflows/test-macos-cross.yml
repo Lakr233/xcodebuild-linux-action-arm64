@@ -18,6 +18,11 @@ on:
       - "tests/**"
       - ".github/workflows/test-macos-cross.yml"
   workflow_dispatch:
+    inputs:
+      native-verification:
+        description: Inspect this run's Linux artifacts on macOS (trusted main only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -268,3 +273,54 @@ jobs:
           test -f "${{ steps.pkg-plugin.outputs.xcframework-zip-path }}"
           test -n "${{ steps.pkg-plugin.outputs.xcframework-checksum }}"
           ls -lh /tmp/e2e/out-objc /tmp/e2e/out-rust /tmp/e2e/out-go /tmp/e2e/out-plugin
+
+      - name: Collect this run's native verification inputs
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.native-verification && runner.arch == 'X64'
+        env:
+          APP: ${{ steps.pkg-objc.outputs.app-path }}
+          DMG: ${{ steps.pkg-objc.outputs.dmg-arm64-path }}
+          PACKAGES: ${{ steps.pkg-objc.outputs.pkg-paths }}
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/native-check"
+          mkdir "$dest"
+          cp "$DMG" "$dest/image.dmg"
+          cp "${PACKAGES%%$'\n'*}" "$dest/installer.pkg"
+          tar -C "$(dirname "$APP")" -czf "$dest/bundle.tar.gz" "$(basename "$APP")"
+          cd "$dest"
+          sha256sum image.dmg installer.pkg bundle.tar.gz > SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.native-verification && runner.arch == 'X64'
+        with:
+          name: native-check-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-check
+          if-no-files-found: error
+          retention-days: 1
+
+  inspect-native:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.native-verification
+    needs: e2e-linux-cross
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-check-${{ github.run_attempt }}
+          path: artifacts
+      - name: Inspect without installing or launching
+        working-directory: artifacts
+        run: |
+          set -euo pipefail
+          shasum -a 256 -c SHA256SUMS
+          hdiutil verify image.dmg
+          pkgutil --expand-full installer.pkg expanded
+          find expanded -name Bom -type f > "$RUNNER_TEMP/boms"
+          test -s "$RUNNER_TEMP/boms"
+          while IFS= read -r bom; do lsbom "$bom" >/dev/null; done < "$RUNNER_TEMP/boms"
+          tar -xzf bundle.tar.gz
+          apps=(./*.app)
+          test "${#apps[@]}" = 1
+          test -d "${apps[0]}"
+          codesign --verify --deep --strict --verbose=2 "${apps[0]}"
