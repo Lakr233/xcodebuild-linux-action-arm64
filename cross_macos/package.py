@@ -7,6 +7,7 @@ import plistlib
 import shutil
 import tempfile
 import zipfile
+from xml.parsers.expat import ExpatError
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -121,9 +122,15 @@ def _write_info_plist(
     if icon_file:
         data["CFBundleIconFile"] = icon_file
 
-    if req.info_plist_extra and Path(req.info_plist_extra).is_file():
-        with Path(req.info_plist_extra).open("rb") as fh:
-            extra = plistlib.load(fh)
+    if req.info_plist_extra:
+        path = Path(req.info_plist_extra)
+        try:
+            with path.open("rb") as fh:
+                extra = plistlib.load(fh)
+        except (OSError, plistlib.InvalidFileException, ValueError, ExpatError) as exc:
+            raise CrossMacOSError(f"Cannot read info-plist-extra {path}: {exc}") from exc
+        if not isinstance(extra, dict):
+            raise CrossMacOSError(f"info-plist-extra must contain a dictionary: {path}")
         data.update(extra)
 
     plist_path.parent.mkdir(parents=True, exist_ok=True)

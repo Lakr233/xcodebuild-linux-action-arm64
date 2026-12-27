@@ -140,7 +140,7 @@ Key outputs & exported env vars: `sdk-path` (`SDKROOT`, `MACOSX_SDKROOT`), `sdk-
 | `version` / `build-number` / `min-macos-version` | `"1.0.0"` / `version` / `"13.0"` | `Info.plist` version and minimum macOS metadata. |
 | `bundle-type` / `bundle-extension` | `"app"` / auto | `"app"` (`.app`), `"plugin"` (`.vst3`, `.clap`, `.component`, `.bundle`), or `"framework"`. |
 | `arm64-binary` / `x64-binary` / `universal` | `""` / `""` / `"false"` | Input Mach-O binaries; split thin outputs by default or merge via `llvm-lipo`. |
-| `app-bundle` / `resources-dir` / `icon-path` / `info-plist-extra` | `""` | Pre-built bundle input, extra resources, `.png`/`.icns` icon, and extra `Info.plist` keys. |
+| `app-bundle` / `resources-dir` / `icon-path` / `info-plist-extra` | `""` | Pre-built bundle input, extra resources, `.png`/`.icns` icon, and an XML or binary plist dictionary. For bundles built from binaries, its top-level keys override generated values. An unreadable or invalid input fails packaging. |
 | `strip-symbols` / `extract-dsym` | `"true"` / `"false"` | Extract `.dSYM.zip` before `llvm-strip -x`. |
 | `build-dmg` / `dmg-out` | `"true"` / auto | Build pure-Python HFS+ UDIF (`UDZO`) `.dmg`. |
 | `build-pkg` / `pkg-install-location` / `pkg-scripts-dir` | `"false"` / auto / `""` | Build pure-Python Flat `.pkg` installer. |
