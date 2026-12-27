@@ -58,6 +58,67 @@ jobs:
           go-version: "1.24"
           cache: false
 
+      - name: Setup SDK-free release tools (lipo + rcodesign)
+        id: setup-nosdk
+        uses: ./actions/setup
+        with:
+          skip-sdk: "true"
+
+      - name: Build pure Go Darwin CLI binaries (arm64 & x86_64)
+        env:
+          GOOS: darwin
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/e2e/go-cli
+          cat << 'EOF' > /tmp/e2e/go-cli/main.go
+          package main
+          import "fmt"
+          func main() { fmt.Println("pure-go-darwin-cli") }
+          EOF
+          GOARCH=arm64 go build -ldflags=-w -o /tmp/e2e/go-cli/cli-arm64 /tmp/e2e/go-cli/main.go
+          GOARCH=amd64 go build -ldflags=-w -o /tmp/e2e/go-cli/cli-x64 /tmp/e2e/go-cli/main.go
+          sha256sum /tmp/e2e/go-cli/cli-arm64 /tmp/e2e/go-cli/cli-x64 > /tmp/e2e/go-cli/src.sha256
+
+      - name: Package standalone universal CLI (bundle-type binary + zip + ad-hoc sign)
+        id: pkg-cli
+        uses: ./actions/package
+        with:
+          app-name: demo-cli
+          version: "1.0.0"
+          bundle-type: "binary"
+          arm64-binary: /tmp/e2e/go-cli/cli-arm64
+          x64-binary: /tmp/e2e/go-cli/cli-x64
+          universal: "true"
+          archive-format: "zip"
+          out-dir: /tmp/e2e/out-cli
+
+      - name: Verify standalone universal CLI, zip archive, and cross_macos sign CLI
+        env:
+          BIN_PATH: ${{ steps.pkg-cli.outputs.binary-path }}
+          ZIP_PATH: ${{ steps.pkg-cli.outputs.archive-paths }}
+          ZIP_SHA: ${{ steps.pkg-cli.outputs.archive-checksums }}
+        run: |
+          set -euo pipefail
+          sha256sum --check /tmp/e2e/go-cli/src.sha256
+          test -x "$BIN_PATH"
+          lipo "$BIN_PATH" -verify_arch arm64 x86_64
+          printf '%s  %s\n' "$ZIP_SHA" "$ZIP_PATH" | sha256sum --check -
+          unzip_dir="$(mktemp -d)"
+          unzip -q "$ZIP_PATH" -d "$unzip_dir"
+          test -x "$unzip_dir/demo-cli"
+          python3 -m cross_macos verify "$unzip_dir/demo-cli" --arches arm64,x86_64 --require-signed
+          python3 -m cross_macos sign /tmp/e2e/go-cli/cli-arm64 --output "$unzip_dir/cli-arm64-signed"
+          sha256sum --check /tmp/e2e/go-cli/src.sha256
+          python3 -m cross_macos verify "$unzip_dir/cli-arm64-signed" --arches arm64 --require-signed
+
+      - name: Verify standalone universal CLI via actions/verify
+        uses: ./actions/verify
+        with:
+          path: ${{ steps.pkg-cli.outputs.binary-path }}
+          arches: arm64,x86_64
+          require-signed: "true"
+
       - name: Setup macOS Cross-Compilation Toolchain
         id: setup
         uses: ./actions/setup

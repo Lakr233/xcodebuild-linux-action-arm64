@@ -5,11 +5,14 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 from .common import (
     CrossMacOSError,
@@ -21,7 +24,8 @@ from .common import (
     register_cleanup_path,
     run_cmd,
 )
-from .macho import is_macho_file
+from .macho import inspect_macho, is_macho_file
+from .verify import verify_macho_binary
 
 NESTED_BUNDLE_SUFFIXES = (
     ".framework",
@@ -55,7 +59,14 @@ class NotaryConfig:
     key_id: str = ""
     issuer_id: str = ""
     private_key: str = ""
+    api_key_path: str = ""
     rcodesign_bin: str = "rcodesign"
+
+
+_SUBMISSION_ID_RE = re.compile(
+    r"(?:created\s+)?submission[\s_-]*id\s*[:=]\s*([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b",
+    re.IGNORECASE,
+)
 
 
 def _resolve_rcodesign(configured: str) -> str:
@@ -175,6 +186,25 @@ def _stage_p12(p12_base64: str) -> Path:
     return p12_path
 
 
+def _notary_key_path(cfg: NotaryConfig) -> Path:
+    has_inline = bool(cfg.key_id or cfg.issuer_id or cfg.private_key)
+    if cfg.api_key_path:
+        if has_inline:
+            raise CrossMacOSError(
+                "Specify either app-store-connect-api-key-file or inline App Store Connect key inputs, not both"
+            )
+        path = Path(cfg.api_key_path).expanduser().resolve()
+        if not path.is_file():
+            raise CrossMacOSError(f"App Store Connect API key file not found: {path}")
+        return path
+    if not (cfg.key_id and cfg.issuer_id and cfg.private_key):
+        raise CrossMacOSError(
+            "Notarization requires app-store-connect-api-key-file or all of "
+            "app-store-connect-key-id, app-store-connect-issuer-id, and app-store-connect-private-key"
+        )
+    return _stage_notary_key(cfg)
+
+
 def _stage_notary_key(cfg: NotaryConfig) -> Path:
     mask_secret(cfg.private_key)
     key_text = cfg.private_key.strip()
@@ -270,6 +300,87 @@ def sign_bundle(bundle_path: Path, cfg: SigningConfig) -> None:
         )
 
 
+def sign_macho_binary(
+    binary_path: Path,
+    cfg: SigningConfig,
+    *,
+    output_path: Path | None = None,
+    overwrite: bool = False,
+    verify: bool = True,
+) -> Path:
+    """Sign a standalone Mach-O executable or dylib with ad-hoc or Developer ID credentials.
+
+    When ``output_path`` is provided, stages a copy in a private temp directory alongside the
+    destination, signs and verifies it, and moves it into place without modifying ``binary_path``.
+    """
+    src = Path(binary_path).expanduser().resolve()
+    if not src.is_file():
+        raise CrossMacOSError(f"Mach-O binary not found: {src}")
+    try:
+        info = inspect_macho(src)
+    except (OSError, ValueError) as exc:
+        raise CrossMacOSError(f"Expected a valid Mach-O binary: {src} ({exc})") from exc
+    if not info.slices:
+        raise CrossMacOSError(f"Expected a valid Mach-O binary: {src}")
+
+    identity = (cfg.identity or "adhoc").strip()
+    skip_signing = identity.lower() in ("none", "skip", "unsigned")
+    is_adhoc = identity.lower() in ("adhoc", "-")
+
+    def _run_sign(target: Path) -> None:
+        if skip_signing:
+            log(f"Skipping code signing for {target.name} (codesign-identity={identity})")
+            return
+        ensure_executable(target)
+        rcodesign = _resolve_rcodesign(cfg.rcodesign_bin)
+        p12_path: Path | None = None
+        p12_pw_file: Path | None = None
+        if not is_adhoc:
+            p12_path = _certificate_path(cfg)
+            if cfg.p12_password:
+                p12_pw_file = _stage_p12_password(cfg.p12_password)
+        log(f"Signing standalone Mach-O {target.name} (mode={'adhoc' if is_adhoc else 'developer-id'})")
+        _sign_single(
+            target,
+            rcodesign=rcodesign,
+            p12_path=p12_path,
+            p12_password_file=p12_pw_file,
+            hardened_runtime=cfg.hardened_runtime or (not is_adhoc),
+            entitlements_path=cfg.entitlements_path,
+            timestamp=cfg.timestamp and (not is_adhoc),
+            is_outer=True,
+        )
+        if verify:
+            errors = verify_macho_binary(target, require_signed=True)
+            if errors:
+                raise CrossMacOSError("Signed Mach-O verification failed:\n  - " + "\n  - ".join(errors))
+
+    if output_path is None:
+        _run_sign(src)
+        return src
+
+    dest = Path(output_path).expanduser().resolve()
+    if dest == src and not overwrite:
+        raise CrossMacOSError("Refusing to overwrite source binary without overwrite=True")
+    if (dest.exists() or dest.is_symlink()) and not overwrite:
+        raise CrossMacOSError(f"Output path already exists: {dest}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".macos-sign-", dir=str(dest.parent)) as tmp:
+        staged = Path(tmp) / dest.name
+        shutil.copy2(src, staged)
+        _run_sign(staged)
+        if overwrite:
+            os.replace(staged, dest)
+        else:
+            try:
+                os.link(staged, dest)
+            except OSError:
+                if dest.exists() or dest.is_symlink():
+                    raise CrossMacOSError(f"Output path already exists: {dest}")
+                shutil.move(str(staged), str(dest))
+    return dest
+
+
 def sign_artifact(artifact_path: Path, cfg: SigningConfig) -> None:
     """Sign a standalone artifact (.pkg, .dmg, .xcframework, or single Mach-O)."""
     identity = (cfg.identity or "adhoc").strip()
@@ -295,23 +406,65 @@ def sign_artifact(artifact_path: Path, cfg: SigningConfig) -> None:
     )
 
 
-def notarize_and_staple(artifact_path: Path, cfg: NotaryConfig) -> None:
-    """Submit an artifact (.dmg, .pkg, or .zip) to Apple Notary API and staple the ticket."""
-    if not (cfg.key_id and cfg.issuer_id and cfg.private_key):
-        raise CrossMacOSError(
-            "Notarization requires app-store-connect-key-id, app-store-connect-issuer-id, and app-store-connect-private-key"
-        )
+def notarize_artifact(
+    artifact_path: Path,
+    cfg: NotaryConfig,
+    *,
+    staple: bool | None = None,
+    timeout: int = 1800,
+) -> str | None:
+    """Submit an artifact (.dmg, .pkg, or .zip) to Apple Notary API and wait for completion.
+
+    Defaults to ``staple=False`` for ``.zip`` archives (Apple does not support stapling ZIPs)
+    and ``staple=True`` for ``.dmg`` / ``.pkg`` / ``.app`` artifacts. Returns the Apple
+    submission UUID when reported by ``rcodesign``, or ``None``.
+    """
+    target = Path(artifact_path).expanduser().resolve()
+    if not target.exists():
+        raise CrossMacOSError(f"Artifact not found for notarization: {target}")
+    is_zip = target.suffix.lower() == ".zip"
+    if is_zip and (not target.is_file() or not zipfile.is_zipfile(target)):
+        raise CrossMacOSError(f"Expected a valid ZIP archive for notarization: {target}")
+
+    do_staple = (not is_zip) if staple is None else bool(staple)
+    if is_zip and do_staple:
+        raise CrossMacOSError("Apple Notary does not support stapling .zip archives; use staple=False")
+
     rcodesign = _resolve_rcodesign(cfg.rcodesign_bin)
-    api_json = _stage_notary_key(cfg)
-    log(f"Submitting {artifact_path.name} to Apple Notary API (wait + staple)...")
-    run_cmd(
-        [
-            rcodesign,
-            "notary-submit",
-            "--api-key-path",
-            str(api_json),
-            "--wait",
-            "--staple",
-            str(artifact_path),
-        ]
-    )
+    api_json = _notary_key_path(cfg)
+    cmd = [
+        rcodesign,
+        "notary-submit",
+        "--api-key-path",
+        str(api_json),
+        "--wait",
+    ]
+    if do_staple:
+        cmd.append("--staple")
+    cmd.append(str(target))
+
+    mode_desc = "wait + staple" if do_staple else "wait, no staple"
+    log(f"Submitting {target.name} to Apple Notary API ({mode_desc})...")
+    proc = run_cmd(cmd, check=False, capture=True, timeout=timeout)
+    combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part)
+    submission_id: str | None = None
+    match = _SUBMISSION_ID_RE.search(combined)
+    if match:
+        submission_id = str(UUID(match.group(1)))
+        log(f"Apple Notary submission ID for {target.name}: {submission_id}")
+
+    if proc.returncode != 0:
+        detail = combined.strip()
+        if len(detail) > 2000:
+            detail = detail[-2000:]
+        id_note = f" (submission ID: {submission_id})" if submission_id else ""
+        raise CrossMacOSError(
+            f"Notarization failed for {target.name}{id_note} (exit {proc.returncode})"
+            + (f"\n{detail}" if detail else "")
+        )
+    return submission_id
+
+
+def notarize_and_staple(artifact_path: Path, cfg: NotaryConfig, *, timeout: int = 1800) -> str | None:
+    """Submit an artifact (.dmg or .pkg) to Apple Notary API and staple the ticket."""
+    return notarize_artifact(artifact_path, cfg, staple=True, timeout=timeout)

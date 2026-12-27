@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .apple_clt import SdkBundle
 from .common import CrossMacOSError, add_path, atomic_write_text, export_env, log, set_output
-from .tools import ToolchainBins
+from .tools import ReleaseToolsBins, ToolchainBins
 
 # Apple ld64 flags that ld64.lld does not accept or that take an ignored argument.
 _DROP_SOLO_FLAGS = {
@@ -269,6 +269,7 @@ def generate_toolchain_wrappers(
         "sdk-path": sdk_str,
         "sdk-version": sdk.sdk_version,
         "clang-rt-path": rt_str,
+        "lipo-path": str(bin_dir / "lipo"),
         "rcodesign-path": str(bins.rcodesign),
         "bin-dir": str(bin_dir),
     }
@@ -279,6 +280,7 @@ def generate_toolchain_wrappers(
         ("macos-ranlib", bins.llvm_ranlib),
         ("macos-strip", bins.llvm_strip),
         ("macos-lipo", bins.llvm_lipo),
+        ("lipo", bins.llvm_lipo),
         ("macos-dsymutil", bins.dsymutil),
     ):
         _write_script(bin_dir / name, f"#!/usr/bin/env bash\nexec {shlex.quote(str(src))} \"$@\"\n")
@@ -484,4 +486,61 @@ def generate_toolchain_wrappers(
         set_output(k, v)
 
     log(f"Exported macOS cross-compilation toolchain in {bin_dir}")
+    return outputs
+
+
+def generate_release_tool_wrappers(
+    *,
+    work_dir: Path,
+    repo_root: Path,
+    bins: ReleaseToolsBins,
+    install_codesign_shim: bool = True,
+) -> dict[str, str]:
+    """Generate SDK-free wrappers (lipo, optional strip/dsymutil, rcodesign, codesign shim)."""
+    bin_dir = work_dir / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+
+    python_exe = sys.executable or "python3"
+    py_path = str(repo_root.resolve())
+
+    for name in ("lipo", "macos-lipo"):
+        _write_script(bin_dir / name, f"#!/usr/bin/env bash\nexec {shlex.quote(str(bins.llvm_lipo))} \"$@\"\n")
+    if bins.llvm_strip:
+        _write_script(bin_dir / "macos-strip", f"#!/usr/bin/env bash\nexec {shlex.quote(str(bins.llvm_strip))} \"$@\"\n")
+    if bins.dsymutil:
+        _write_script(bin_dir / "macos-dsymutil", f"#!/usr/bin/env bash\nexec {shlex.quote(str(bins.dsymutil))} \"$@\"\n")
+
+    outputs: dict[str, str] = {
+        "lipo-path": str(bin_dir / "lipo"),
+        "bin-dir": str(bin_dir),
+    }
+
+    if bins.rcodesign:
+        outputs["rcodesign-path"] = str(bins.rcodesign)
+        rcodesign_link = bin_dir / "rcodesign"
+        if not rcodesign_link.exists() and bins.rcodesign.resolve() != rcodesign_link.resolve():
+            os.symlink(bins.rcodesign, rcodesign_link)
+        export_env("MACOS_CROSS_RCODESIGN", str(bins.rcodesign))
+        if install_codesign_shim:
+            cs_shim = bin_dir / "codesign"
+            _write_script(
+                cs_shim,
+                "\n".join(
+                    [
+                        "#!/usr/bin/env bash",
+                        "set -euo pipefail",
+                        f"export PYTHONPATH={shlex.quote(py_path)}${{PYTHONPATH:+:$PYTHONPATH}}",
+                        f"export MACOS_CROSS_RCODESIGN={shlex.quote(str(bins.rcodesign))}",
+                        f"exec {shlex.quote(python_exe)} -m cross_macos codesign-shim \"$@\"",
+                        "",
+                    ]
+                ),
+            )
+            outputs["codesign-shim-path"] = str(cs_shim)
+
+    add_path(bin_dir)
+    for k, v in outputs.items():
+        set_output(k, v)
+
+    log(f"Exported SDK-free macOS release tools in {bin_dir}")
     return outputs

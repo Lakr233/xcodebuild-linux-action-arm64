@@ -7,8 +7,9 @@ inputs:
     description: "Display name and executable/bundle stem (e.g. MyApp)."
     required: true
   bundle-id:
-    description: "Reverse-DNS CFBundleIdentifier (e.g. com.example.myapp)."
-    required: true
+    description: "Reverse-DNS CFBundleIdentifier (e.g. com.example.myapp). Required for app/plugin/framework bundles and Flat .pkg."
+    required: false
+    default: ""
   version:
     description: "Marketing version (CFBundleShortVersionString)."
     required: false
@@ -22,7 +23,7 @@ inputs:
     required: false
     default: "13.0"
   bundle-type:
-    description: "Bundle layout: 'app', 'plugin', or 'framework'."
+    description: "Output layout: 'app', 'plugin', 'framework', or 'binary' (standalone CLI executable)."
     required: false
     default: "app"
   bundle-extension:
@@ -74,13 +75,13 @@ inputs:
     required: false
     default: "false"
   archive-format:
-    description: "Optional bundle archive format (zip or tar.gz). Created after the signing step."
+    description: "Optional bundle or binary archive format (zip or tar.gz). Created after the signing step."
     required: false
     default: ""
   build-dmg:
-    description: "Create a compressed HFS+ UDIF (UDZO) .dmg disk image."
+    description: "Create a compressed HFS+ UDIF (UDZO) .dmg disk image (defaults to 'true' for app/plugin bundles, 'false' for 'binary')."
     required: false
-    default: "true"
+    default: ""
   dmg-out:
     description: "Optional explicit output path for the generated .dmg (when building a single variant)."
     required: false
@@ -154,9 +155,13 @@ inputs:
     required: false
     default: ""
   notarize:
-    description: "Submit generated .dmg / .pkg to Apple Notary API and staple the ticket."
+    description: "Submit generated .dmg / .pkg (with stapling) or standalone binary .zip (wait without stapling) to Apple Notary API."
     required: false
     default: "false"
+  app-store-connect-api-key-file:
+    description: "Caller-managed unified App Store Connect JSON API key file (alternative to key-id/issuer-id/private-key)."
+    required: false
+    default: ""
   app-store-connect-key-id:
     description: "App Store Connect API Key ID for notarization."
     required: false
@@ -179,10 +184,16 @@ outputs:
     description: "Path to the primary packaged bundle."
   app-paths:
     description: "Newline-separated list of all packaged bundle paths."
+  binary-path:
+    description: "Path to the primary signed standalone binary (when bundle-type is 'binary')."
+  binary-paths:
+    description: "Newline-separated list of all signed standalone binary paths."
   archive-paths:
-    description: "Newline-separated bundle archive paths in app-paths order."
+    description: "Newline-separated bundle or binary archive paths."
   archive-checksums:
     description: "Newline-separated SHA-256 digests in archive-paths order."
+  notary-submission-ids:
+    description: "Newline-separated Apple Notary submission UUIDs reported during notarization."
   dmg-paths:
     description: "Newline-separated list of generated .dmg paths."
   dmg-arm64-path:

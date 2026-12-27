@@ -113,7 +113,8 @@ Set `universal: "true"` to merge `arm64-binary` + `x64-binary` via `llvm-lipo` i
   - **Flat `.pkg` ([`cross_macos/pkg.py`](cross_macos/pkg.py))**: pure-Python Apple Product Archive (`XAR` v1 + `Distribution` + `PackageInfo` + `odc` `cpio.gz` + `BOMStore` v1 + optional `preinstall`/`postinstall` scripts).
   - **`.xcframework` ([`cross_macos/xcframework.py`](cross_macos/xcframework.py))** & **`.icns` ([`cross_macos/icns.py`](cross_macos/icns.py))**: pure-Python slice bundler (with `.zip` + SHA-256) and PNG -> ICNS encoder.
 - **Verification ([`cross_macos/verify.py`](cross_macos/verify.py))**: validates Mach-O headers/arches, `__LINKEDIT` final-segment invariant, `LC_CODE_SIGNATURE` embedded `CSMAGIC_EMBEDDED_SIGNATURE` (`0xFADE0CC0`) + `CodeDirectory` (`0xFADE0C02`), `_CodeSignature/CodeResources`, `rcodesign print-signature-info`, `Info.plist`, UDIF `koly`/`mish`, Flat `.pkg` XAR/BOM/CPIO, and `.xcframework` slices.
-- **Local CLI**: every step can also run directly via `python3 -m cross_macos setup|package|verify --help`.
+- **Local CLI**: every step can also run directly via `python3 -m cross_macos setup|package|sign|notarize|verify --help`.
+- **SDK-free standalone CLI workflow**: pure Go (`CGO_ENABLED=0`) or prebuilt Darwin executables can use `actions/setup` with `skip-sdk: "true"` (exposes `lipo` and optional `rcodesign` without downloading an Apple SDK) followed by `actions/package` with `bundle-type: "binary"` (universal merge, staged signing without modifying source binaries, `.zip`/`.tar.gz` archiving, optional Flat `.pkg` into `/usr/local/bin`, and non-stapled `.zip` notarization).
 - **Relocatable executables**: pass `--check-linkage` to `verify path/to/App.app/Contents/MacOS/App` to flag non-relative RPATHs and unresolved direct LC_LOAD_DYLIB entries per slice. The check permits /usr/lib and /System/Library, expands executable/loader-relative paths and searches the executable’s RPATHs. It does not model transitive loads, weak links or runtime dyld behavior.
 - **Standalone binaries**: run `python3 -m cross_macos verify dist/tool --arches arm64,x86_64` on Linux to require both slices of a universal executable or dylib. Add `--require-signed` to check embedded signature structure in each slice. This does not validate certificate trust, notarization or runtime behavior.
 
@@ -133,6 +134,8 @@ With Python 3.11+ and no SDK setup, check a downloaded artifact in its own job. 
 
 | Input | Default | Description |
 | --- | --- | --- |
+| `skip-sdk` | `"false"` | Provision only `lipo` (and optional `rcodesign` / `codesign` shim) without downloading or accepting an Apple SDK. |
+| `install-rcodesign` | `"true"` | Install `rcodesign` (set `"false"` with `skip-sdk: "true"` when only `lipo` is needed). |
 | `accept-apple-sdk-license` | `"false"` | Confirm acceptance of Apple's Xcode & SDKs Agreement to stream `MacOSX.sdk` from Apple CDN. |
 | `sdk-version` | `"latest-universal"` | `"latest-universal"` (newest `arm64+x86_64` CLT), `"latest"`, or major version (`"26"`, `"15"`, `"27"`). |
 | `sdk-cache-dir` | `RUNNER_TEMP/macos-cross-sdk` | Cache root. Each custom archive URL or CLT version selector gets a separate subdirectory. Existing unscoped entries are ignored. Mutable URLs still need a SHA-256 pin for integrity. |
@@ -144,15 +147,15 @@ With Python 3.11+ and no SDK setup, check a downloaded artifact in its own job. 
 | `install-codesign-shim` | `"true"` | Put `codesign` shim on `PATH` backed by `rcodesign`. |
 | `scrub-sdk-on-post` | `"true"` | Wipe ephemeral staged SDK directory in `post:` teardown. |
 
-Key outputs & exported env vars: `sdk-path` (`SDKROOT`, `MACOSX_SDKROOT`), `sdk-version`, `clang-rt-path` (`APPLE_CLANG_RT_OSX`), `rcodesign-path`, `codesign-shim-path`, `bin-dir` (added to `PATH`: `macos-{arm64,x86_64}-clang{,++}`, `macos-ld64-{arm64,x86_64}`, `macos-go-{arm64,x64}`, `macos-{ar,ranlib,strip,lipo,dsymutil}`), `cmake-toolchain-{arm64,x64}`, `meson-cross-{arm64,x64}`, `CARGO_TARGET_*_LINKER`, `CC_*`, `BINDGEN_EXTRA_CLANG_ARGS_*`, `ZIG_MACOS_SDK_ARGS`.
+Key outputs & exported env vars: `sdk-path` (`SDKROOT`, `MACOSX_SDKROOT`), `sdk-version`, `clang-rt-path` (`APPLE_CLANG_RT_OSX`), `lipo-path`, `rcodesign-path`, `codesign-shim-path`, `bin-dir` (added to `PATH`: `lipo`, `macos-{arm64,x86_64}-clang{,++}`, `macos-ld64-{arm64,x86_64}`, `macos-go-{arm64,x64}`, `macos-{ar,ranlib,strip,lipo,dsymutil}`), `cmake-toolchain-{arm64,x64}`, `meson-cross-{arm64,x64}`, `CARGO_TARGET_*_LINKER`, `CC_*`, `BINDGEN_EXTRA_CLANG_ARGS_*`, `ZIG_MACOS_SDK_ARGS`.
 
 ### `actions/package` Inputs & Outputs
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `app-name` / `bundle-id` | *(required)* | Bundle/executable stem and reverse-DNS `CFBundleIdentifier`. |
+| `app-name` / `bundle-id` | *(app-name required)* | Bundle/executable stem and reverse-DNS `CFBundleIdentifier` (`bundle-id` optional for `bundle-type: "binary"` unless `build-pkg: "true"`). |
 | `version` / `build-number` / `min-macos-version` | `"1.0.0"` / `version` / `"13.0"` | `Info.plist` version and minimum macOS metadata. |
-| `bundle-type` / `bundle-extension` | `"app"` / auto | `"app"` (`.app`), `"plugin"` (`.vst3`, `.clap`, `.component`, `.bundle`), or `"framework"`. |
+| `bundle-type` / `bundle-extension` | `"app"` / auto | `"app"` (`.app`), `"plugin"` (`.vst3`, `.clap`, `.component`, `.bundle`), `"framework"`, or `"binary"` (standalone CLI executable). |
 | `arm64-binary` / `x64-binary` / `universal` | `""` / `""` / `"false"` | Input Mach-O binaries; split thin outputs by default or merge via `llvm-lipo`. |
 | `app-bundle` / `resources-dir` / `icon-path` / `info-plist-extra` | `""` | Pre-built bundle input, extra resources, `.png`/`.icns` icon, and an XML or binary plist dictionary. For bundles built from binaries, its top-level keys override generated values. An unreadable or invalid input fails packaging. |
 | `strip-symbols` / `extract-dsym` | `"true"` / `"false"` | Extract `.dSYM.zip` before `llvm-strip -x`. |
@@ -165,10 +168,10 @@ Key outputs & exported env vars: `sdk-path` (`SDKROOT`, `MACOSX_SDKROOT`), `sdk-
 | `codesign-identity` / `p12-base64` / `p12-password` / `entitlements` / `hardened-runtime` / `timestamp` | `"adhoc"` / `""` / ... | Bottom-up `rcodesign` signing (`"adhoc"`, `"none"`, or Developer ID `.p12`). |
 | `p12-file` / `installer-p12-file` | empty | Use caller-managed certificate files instead of the corresponding Base64 inputs. Password inputs are unchanged. Keep files outside the workspace and remove them after signing. |
 | `installer-identity` / `installer-p12-base64` / `installer-p12-password` | `""` | Optional Developer ID Installer `.p12` for Flat `.pkg`. |
-| `notarize` / `app-store-connect-{key-id,issuer-id,private-key}` | `"false"` / `""` | Apple Notary API submission + stapling. |
+| `notarize` / `app-store-connect-{key-id,issuer-id,private-key,api-key-file}` | `"false"` / `""` | Apple Notary API submission + stapling (or wait-only without stapling for standalone binary `.zip` archives). |
 | `verify` / `out-dir` | `"true"` / `"dist-macos"` | Structural/Mach-O/signature verification and artifact output directory. |
 
-Outputs: `app-path`, `app-paths`, `dmg-paths`, `dmg-arm64-path`, `dmg-x64-path`, `dmg-universal-path`, `pkg-paths`, `dsym-paths`, `xcframework-path`, `xcframework-zip-path`, `xcframework-checksum`.
+Outputs: `app-path`, `app-paths`, `binary-path`, `binary-paths`, `archive-paths`, `archive-checksums`, `notary-submission-ids`, `dmg-paths`, `dmg-arm64-path`, `dmg-x64-path`, `dmg-universal-path`, `pkg-paths`, `dsym-paths`, `xcframework-path`, `xcframework-zip-path`, `xcframework-checksum`.
 
 ---
 

@@ -3,6 +3,14 @@ description: "Provision Apple MacOSX.sdk (CLT), LLVM/ld64.lld, rcodesign, codesi
 author: "owngoal-dev"
 
 inputs:
+  skip-sdk:
+    description: "Set to 'true' to provision only lipo (and optional rcodesign/codesign shim) without downloading or accepting an Apple SDK."
+    required: false
+    default: "false"
+  install-rcodesign:
+    description: "Install rcodesign (set to 'false' with skip-sdk: 'true' when only lipo is needed)."
+    required: false
+    default: "true"
   accept-apple-sdk-license:
     description: "Set to 'true' to confirm acceptance of the Apple Xcode and Apple SDKs Agreement when downloading MacOSX.sdk directly from Apple CDN."
     required: false
@@ -55,6 +63,8 @@ outputs:
     description: "Detected MacOSX SDK version string."
   clang-rt-path:
     description: "Absolute path to staged libclang_rt.osx.a (if extracted)."
+  lipo-path:
+    description: "Absolute path to lipo wrapper on PATH."
   rcodesign-path:
     description: "Absolute path to rcodesign binary."
   codesign-shim-path:

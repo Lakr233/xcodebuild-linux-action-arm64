@@ -31,7 +31,15 @@ class ToolchainBins:
     rcodesign: Path
 
 
-def _find_llvm_tool(names: tuple[str, ...]) -> Path | None:
+@dataclass
+class ReleaseToolsBins:
+    llvm_lipo: Path
+    llvm_strip: Path | None
+    dsymutil: Path | None
+    rcodesign: Path | None
+
+
+def find_llvm_tool(names: tuple[str, ...]) -> Path | None:
     # Prefer versioned LLVM installs (highest version first) then unversioned PATH lookup
     for ver in LLVM_PREFERRED_VERSIONS:
         for base in names:
@@ -49,6 +57,9 @@ def _find_llvm_tool(names: tuple[str, ...]) -> Path | None:
     return None
 
 
+_find_llvm_tool = find_llvm_tool
+
+
 def _discover_llvm() -> dict[str, Path | None]:
     return {
         "clang": _find_llvm_tool(("clang",)),
@@ -63,11 +74,11 @@ def _discover_llvm() -> dict[str, Path | None]:
     }
 
 
-def _install_llvm_apt() -> None:
+def _install_apt_packages(*packages: str) -> None:
     if platform.system() != "Linux" or not shutil.which("apt-get"):
         return
     prefix = ["sudo"] if os.geteuid() != 0 and shutil.which("sudo") else []
-    log("Installing clang, lld, and llvm via apt-get...")
+    log(f"Installing {', '.join(packages)} via apt-get...")
     run_cmd(prefix + ["apt-get", "update", "-qq"])
     run_cmd(
         prefix
@@ -77,13 +88,13 @@ def _install_llvm_apt() -> None:
             "-y",
             "-qq",
             "--no-install-recommends",
-            "clang",
-            "lld",
-            "llvm",
-            "ca-certificates",
-            "curl",
+            *packages,
         ]
     )
+
+
+def _install_llvm_apt() -> None:
+    _install_apt_packages("clang", "lld", "llvm", "ca-certificates", "curl")
 
 
 def ensure_llvm_tools(auto_install: bool = True) -> dict[str, Path | None]:
@@ -154,6 +165,30 @@ def ensure_rcodesign(
                     return cached
 
     raise CrossMacOSError(f"rcodesign binary not found inside {asset}")
+
+
+def provision_release_tools(
+    tools_dir: Path,
+    *,
+    auto_install: bool = True,
+    install_rcodesign: bool = True,
+    rcodesign_version: str = DEFAULT_RCODESIGN_VERSION,
+) -> ReleaseToolsBins:
+    """Provision lipo (and optional rcodesign/strip/dsymutil) without downloading an Apple SDK."""
+    lipo = find_llvm_tool(("llvm-lipo", "lipo"))
+    if lipo is None and auto_install and platform.system() == "Linux":
+        _install_apt_packages("llvm", "ca-certificates", "curl")
+        lipo = find_llvm_tool(("llvm-lipo", "lipo"))
+    if lipo is None:
+        raise CrossMacOSError("Missing required llvm-lipo / lipo tool; install LLVM (e.g. llvm on Ubuntu)")
+
+    rcodesign = ensure_rcodesign(tools_dir, version=rcodesign_version) if install_rcodesign else None
+    return ReleaseToolsBins(
+        llvm_lipo=lipo,
+        llvm_strip=find_llvm_tool(("llvm-strip", "strip")),
+        dsymutil=find_llvm_tool(("dsymutil",)),
+        rcodesign=rcodesign,
+    )
 
 
 def provision_toolchain(

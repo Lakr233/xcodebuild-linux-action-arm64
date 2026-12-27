@@ -175,6 +175,7 @@ def run_cmd(
     check: bool = True,
     capture: bool = False,
     redact: Iterable[str] = (),
+    timeout: int | float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     merged_env = os.environ.copy()
     if env:
@@ -185,15 +186,19 @@ def run_cmd(
             printable = printable.replace(secret, "***")
     if not capture:
         log(f"$ {printable}")
-    proc = subprocess.run(
-        [str(a) for a in argv],
-        env=merged_env,
-        cwd=str(cwd) if cwd is not None else None,
-        text=True,
-        stdout=subprocess.PIPE if capture else None,
-        stderr=subprocess.PIPE if capture else None,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [str(a) for a in argv],
+            env=merged_env,
+            cwd=str(cwd) if cwd is not None else None,
+            text=True,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.PIPE if capture else None,
+            check=False,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise CrossMacOSError(f"Command timed out after {timeout}s: {printable}") from exc
     if check and proc.returncode != 0:
         detail = ""
         if capture:
