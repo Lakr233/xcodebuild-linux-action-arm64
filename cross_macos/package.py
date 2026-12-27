@@ -13,7 +13,7 @@ from pathlib import Path
 from .common import CrossMacOSError, ensure_executable, log, run_cmd, set_output
 from .dmg import create_udzo_dmg
 from .icns import build_icns
-from .macho import inspect_macho
+from .macho import MH_DYLIB, inspect_macho
 from .pkg import create_flat_pkg
 from .signing import NotaryConfig, SigningConfig, notarize_and_staple, sign_artifact, sign_bundle
 from .verify import verify_bundle, verify_dmg, verify_pkg, verify_xcframework
@@ -34,6 +34,7 @@ class PackageRequest:
     universal: bool = False
     app_bundle: str = ""
     resources_dir: str = ""
+    frameworks_dir: str = ""
     icon_path: str = ""
     info_plist_extra: str = ""
     out_dir: str = "dist-macos"
@@ -222,6 +223,42 @@ def _assemble_bundle_from_binary(
     return dsym_zip
 
 
+def _embed_frameworks(source: Path, bundle: Path, arches: set[str]) -> None:
+    source = source.resolve()
+    dest = bundle / "Contents" / "Frameworks"
+    if not source.is_dir() or dest.resolve().is_relative_to(source):
+        raise CrossMacOSError(f"Invalid frameworks-dir: {source}")
+
+    # Preserve versioned frameworks without allowing links outside the staged tree.
+    for path in source.rglob("*"):
+        if path.is_symlink():
+            try:
+                target = path.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise CrossMacOSError(f"Broken framework symlink: {path}") from exc
+            if path.readlink().is_absolute() or not target.is_relative_to(source):
+                raise CrossMacOSError(f"Unsafe framework symlink: {path}")
+
+    for item in source.iterdir():
+        if item.suffix == ".framework" and item.is_dir():
+            binary = item / item.stem
+        elif item.suffix == ".dylib" and item.is_file():
+            binary = item
+        else:
+            raise CrossMacOSError(f"Expected a .framework or .dylib in frameworks-dir: {item}")
+        try:
+            info = inspect_macho(binary)
+        except (OSError, ValueError) as exc:
+            raise CrossMacOSError(f"Cannot inspect embedded library: {binary}") from exc
+        if any(sl.filetype != MH_DYLIB for sl in info.slices):
+            raise CrossMacOSError(f"Expected a dynamic library: {binary}")
+        missing = arches.difference(info.arches)
+        if missing:
+            raise CrossMacOSError(f"{binary} missing architectures: {', '.join(sorted(missing))}")
+
+    shutil.copytree(source, dest, symlinks=True)
+
+
 def _merge_universal_binary(arm64_path: Path, x64_path: Path, dest: Path) -> Path:
     lipo = _find_tool(("macos-lipo", "llvm-lipo", "lipo"))
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -232,6 +269,8 @@ def _merge_universal_binary(arm64_path: Path, x64_path: Path, dest: Path) -> Pat
 
 def run_package(req: PackageRequest) -> dict[str, str]:
     """Execute the complete packaging, signing, notarization, and verification pipeline."""
+    if req.frameworks_dir and (req.app_bundle or req.bundle_type != "app" or not (req.arm64_binary or req.x64_binary)):
+        raise CrossMacOSError("frameworks-dir requires an app built from binaries")
     out_dir = Path(req.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -335,6 +374,8 @@ def run_package(req: PackageRequest) -> dict[str, str]:
                 if dsym_zip:
                     dsym_paths.append(str(dsym_zip))
 
+            if req.frameworks_dir:
+                _embed_frameworks(Path(req.frameworks_dir), dest_bundle, expected_arches)
             sign_bundle(dest_bundle, req.signing)
             if req.verify:
                 verify_bundle(

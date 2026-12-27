@@ -142,6 +142,7 @@ Key outputs & exported env vars: `sdk-path` (`SDKROOT`, `MACOSX_SDKROOT`), `sdk-
 | `app-bundle` / `resources-dir` / `icon-path` / `info-plist-extra` | `""` | Pre-built bundle input, extra resources, `.png`/`.icns` icon, and extra `Info.plist` keys. |
 | `strip-symbols` / `extract-dsym` | `"true"` / `"false"` | Extract `.dSYM.zip` before `llvm-strip -x`. |
 | `build-dmg` / `dmg-out` | `"true"` / auto | Build pure-Python HFS+ UDIF (`UDZO`) `.dmg`. |
+| `frameworks-dir` | `""` | Embed a directory of dynamic `.framework` bundles and `.dylib` files in a generated app’s `Contents/Frameworks` before signing. Relative links must stay inside the directory. Each library must include all requested architectures. Configure install names and runpaths when linking. For prebuilt apps, embed dependencies before passing `app-bundle`. |
 | `build-pkg` / `pkg-install-location` / `pkg-scripts-dir` | `"false"` / auto / `""` | Build pure-Python Flat `.pkg` installer. |
 | `build-xcframework` / `xcframework-name` / `xcframework-slices` | `"false"` / auto / `""` | Build `.xcframework` + `.zip` + SHA-256 checksum. |
 | `codesign-identity` / `p12-base64` / `p12-password` / `entitlements` / `hardened-runtime` / `timestamp` | `"adhoc"` / `""` / ... | Bottom-up `rcodesign` signing (`"adhoc"`, `"none"`, or Developer ID `.p12`). |
