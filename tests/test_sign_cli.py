@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cross_macos import sign_cli as cli
+from cross_macos import signing as cli
 
 
 class SignCLI(unittest.TestCase):
@@ -16,7 +16,7 @@ class SignCLI(unittest.TestCase):
             src, out = Path(d)/"original", Path(d)/"signed"
             src.write_bytes(b"original")
             inspect.return_value.slices = [unittest.mock.Mock(filetype=cli.MH_EXECUTE)]
-            cfg = cli.SigningConfig(p12_file=str(src), p12_password="test",
+            cfg = cli.SigningConfig(identity="developer-id", p12_file=str(src), p12_password="test",
                                     entitlements_path="rights.plist")
             sign.side_effect = lambda path, **kw: path.write_bytes(b"signed")
             cli.sign_copy(src, out, cfg)
@@ -25,7 +25,7 @@ class SignCLI(unittest.TestCase):
             self.assertTrue(sign.call_args.kwargs["hardened_runtime"])
             self.assertEqual(sign.call_args.kwargs["entitlements_path"], "rights.plist")
             self.assertFalse(sign.call_args.kwargs["p12_password_file"].exists())
-            with self.assertRaises(FileExistsError):
+            with self.assertRaises(cli.CrossMacOSError):
                 cli.sign_copy(src, out, cfg)
             verify.return_value = ["invalid"]
             with self.assertRaises(cli.CrossMacOSError):

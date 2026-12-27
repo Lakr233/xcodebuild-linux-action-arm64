@@ -226,6 +226,15 @@ def main(argv: list[str] | None = None) -> int:
     p_setup.add_argument("--install-codesign-shim", action=argparse.BooleanOptionalAction, default=None)
     p_setup.add_argument("--scrub-sdk-on-post", action=argparse.BooleanOptionalAction, default=None)
 
+    sign = sub.add_parser("sign-cli", help="Sign a copy of a Mach-O executable")
+    sign.add_argument("source", type=Path)
+    sign.add_argument("output", type=Path)
+    identity = sign.add_mutually_exclusive_group(required=True)
+    identity.add_argument("--p12-file")
+    identity.add_argument("--adhoc", action="store_true")
+    sign.add_argument("--entitlements", default="")
+    sign.add_argument("--hardened-runtime", action="store_true")
+
     p_pkg = sub.add_parser("package", help="Assemble, sign, package (.dmg/.pkg/.xcframework), notarize, and verify")
     p_pkg.add_argument("--app-name", default="")
     p_pkg.add_argument("--bundle-id", default="")
@@ -286,6 +295,20 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if parsed.command == "setup":
             return _cmd_setup(parsed)
+        if parsed.command == "sign-cli":
+            from .signing import sign_copy
+            try:
+                sign_copy(parsed.source, parsed.output, SigningConfig(
+                    identity="adhoc" if parsed.adhoc else "developer-id",
+                    p12_file=parsed.p12_file or "",
+                    p12_password=os.environ.pop("P12_PASSWORD", ""),
+                    entitlements_path=parsed.entitlements,
+                    hardened_runtime=parsed.hardened_runtime,
+                    rcodesign_bin=os.environ.get("MACOS_CROSS_RCODESIGN", "rcodesign"),
+                ))
+            except (ValueError, OSError) as exc:
+                raise CrossMacOSError(f"Cannot sign executable: {exc}") from exc
+            return 0
         if parsed.command == "package":
             return _cmd_package(parsed)
         if parsed.command == "verify":

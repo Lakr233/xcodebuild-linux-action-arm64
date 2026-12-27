@@ -234,3 +234,18 @@ Your repository is mounted at `/work/workspace` inside the guest, so Linux steps
 ## License
 
 Released under the [MIT License](LICENSE). Zero Apple proprietary binaries or SDK files are committed to or redistributed by this repository; setting `accept-apple-sdk-license: "true"` confirms acceptance of the [Apple Xcode and Apple SDKs Agreement](https://www.apple.com/legal/sla/docs/xcode.pdf).
+
+## Sign a standalone CLI
+
+From this checkout with rcodesign on PATH, supply a Developer ID Application
+P12 file and inject P12_PASSWORD from a secret in a trusted release job.
+
+    python3 -m cross_macos sign-cli dist/tool dist/tool-signed --p12-file "$CERT"
+
+Optionally add `--entitlements rights.plist`. The helper requests hardened
+runtime and timestamping, checks signature presence on the staged executable
+and refuses to overwrite an existing output. Keep the original executable bit.
+This structural check does not validate certificate trust. Remove the caller's
+certificate file after use. No packaging or notarization is performed.
+
+For local tests, replace `--p12-file "$CERT"` with `--adhoc` and optionally `--hardened-runtime`. Developer ID signing always enables hardened runtime.

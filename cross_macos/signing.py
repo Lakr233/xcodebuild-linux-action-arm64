@@ -21,7 +21,8 @@ from .common import (
     register_cleanup_path,
     run_cmd,
 )
-from .macho import is_macho_file
+from .macho import MH_EXECUTE, inspect_macho, is_macho_file
+from .verify import verify_macho_binary
 
 NESTED_BUNDLE_SUFFIXES = (
     ".framework",
@@ -268,6 +269,38 @@ def sign_bundle(bundle_path: Path, cfg: SigningConfig) -> None:
             timestamp=cfg.timestamp and (not is_adhoc),
             is_outer=(target == outer),
         )
+
+
+def sign_copy(source: Path, output: Path, cfg: SigningConfig) -> None:
+    """Publish a verified signed copy without replacing an existing file."""
+    if cfg.identity not in ("developer-id", "adhoc"):
+        raise CrossMacOSError("Expected developer-id or adhoc signing")
+    adhoc = cfg.identity == "adhoc"
+    cert = None if adhoc else _certificate_path(cfg)
+    if output.exists() or output.is_symlink():
+        raise CrossMacOSError("Output already exists")
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        staged = Path(directory) / output.name
+        shutil.copy2(source, staged)
+        slices = inspect_macho(staged).slices
+        if not slices or any(s.filetype != MH_EXECUTE for s in slices):
+            raise CrossMacOSError("Expected a Mach-O executable")
+        password = None
+        if cert and cfg.p12_password:
+            mask_secret(cfg.p12_password)
+            password = Path(directory) / (".password" if staged.name != ".password" else ".secret")
+            with password.open("x") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(cfg.p12_password)
+        _sign_single(
+            staged, rcodesign=_resolve_rcodesign(cfg.rcodesign_bin),
+            p12_path=cert, p12_password_file=password, hardened_runtime=cfg.hardened_runtime or not adhoc,
+            entitlements_path=cfg.entitlements_path, timestamp=cfg.timestamp and not adhoc, is_outer=True,
+        )
+        errors = verify_macho_binary(staged, require_signed=True)
+        if errors:
+            raise CrossMacOSError("\n".join(errors))
+        os.link(staged, output)
 
 
 def sign_artifact(artifact_path: Path, cfg: SigningConfig) -> None:

@@ -174,6 +174,16 @@ jobs:
           path: /tmp/e2e/go/demo-arm64
           arches: arm64
 
+      - name: Sign a staged CLI copy without release secrets
+        run: |
+          set -euo pipefail
+          src=/tmp/e2e/go/demo-arm64
+          sha256sum "$src" > "$RUNNER_TEMP/original.sha256"
+          python3 -m cross_macos sign-cli "$src" "$src.signed" --adhoc --hardened-runtime
+          sha256sum -c "$RUNNER_TEMP/original.sha256"
+          python3 -m cross_macos verify "$src.signed" --arches arm64 --require-signed
+          rcodesign print-signature-info "$src.signed" >/dev/null
+
       - name: Verify standalone x86_64 binary via the CLI
         run: python3 -m cross_macos verify /tmp/e2e/go/demo-x64 --arches x86_64
 
