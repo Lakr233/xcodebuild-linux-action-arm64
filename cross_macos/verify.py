@@ -86,6 +86,7 @@ def verify_bundle(
     *,
     expected_arches: set[str] | None = None,
     require_signed: bool = False,
+    check_nested_arches: bool = False,
     rcodesign_bin: str = "rcodesign",
 ) -> None:
     """Verify .app / plugin / .framework structure, Mach-O integrity, permissions, and signature."""
@@ -142,7 +143,11 @@ def verify_bundle(
             if fp.is_symlink() or not is_macho_file(fp):
                 continue
             macho_files.append(fp)
-            errors.extend(verify_macho_binary(fp, require_signed=require_signed))
+            nested = verify_macho_binary(
+                fp, require_signed=require_signed,
+                expected_arches=expected_arches if check_nested_arches else None,
+            )
+            errors.extend(f"{fp.relative_to(bundle_path)}: {message}" for message in nested)
 
     if require_signed:
         code_res = (
