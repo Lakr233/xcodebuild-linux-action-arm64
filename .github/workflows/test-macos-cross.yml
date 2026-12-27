@@ -168,10 +168,14 @@ jobs:
           (cd /tmp/e2e/go && macos-go-arm64 build -o /tmp/e2e/go/demo-arm64 .)
           (cd /tmp/e2e/go && macos-go-x64 build -o /tmp/e2e/go/demo-x64 .)
 
-      - name: Verify standalone Mach-O binaries before packaging
-        run: |
-          python3 -m cross_macos verify /tmp/e2e/go/demo-arm64 --arches arm64
-          python3 -m cross_macos verify /tmp/e2e/go/demo-x64 --arches x86_64
+      - name: Verify standalone arm64 binary via the action
+        uses: ./actions/verify
+        with:
+          path: /tmp/e2e/go/demo-arm64
+          arches: arm64
+
+      - name: Verify standalone x86_64 binary via the CLI
+        run: python3 -m cross_macos verify /tmp/e2e/go/demo-x64 --arches x86_64
 
       - name: Package Objective-C app (thin split + dSYM + icon + DMG + Flat pkg)
         id: pkg-objc
