@@ -242,7 +242,7 @@ class TestWrappers(unittest.TestCase):
             translate_codesign_args(["-s", "-", "--force", "--options", "runtime", "--entitlements", "ent.plist", "My.app"]),
             ["sign", "--code-signature-flags", "runtime", "--entitlements-xml-path", "ent.plist", "My.app"],
         )
-        self.assertEqual(translate_codesign_args(["-v", "--deep", "My.app"]), ["verify", "My.app"])
+        self.assertEqual(translate_codesign_args(["-v", "--deep", "My.app"]), ["print-signature-info", "My.app"])
         self.assertEqual(translate_codesign_args(["-d", "-v", "My.app"]), ["print-signature-info", "My.app"])
         with tempfile.TemporaryDirectory() as td:
             app = Path(td) / "Real.app"
@@ -251,7 +251,7 @@ class TestWrappers(unittest.TestCase):
             exe.write_bytes(b"macho")
             with (app / "Contents/Info.plist").open("wb") as fh:
                 plistlib.dump({"CFBundleExecutable": "Real"}, fh)
-            self.assertEqual(translate_codesign_args(["-v", str(app)]), ["verify", str(exe)])
+            self.assertEqual(translate_codesign_args(["-v", str(app)]), ["print-signature-info", str(exe)])
 
 
 class TestPackagingFormats(unittest.TestCase):

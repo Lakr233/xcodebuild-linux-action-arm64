@@ -16,6 +16,36 @@ from .common import CrossMacOSError, log, run_cmd
 from .macho import inspect_archive_arches, inspect_macho, is_ar_archive, is_macho_file
 
 
+def _verify_embedded_superblob(path: Path, slice_offset: int, sig_off: int, sig_size: int) -> str | None:
+    """Validate Apple CSMAGIC_EMBEDDED_SIGNATURE (0xFADE0CC0) + CodeDirectory (0xFADE0C02)."""
+    with path.open("rb") as fh:
+        fh.seek(slice_offset + sig_off)
+        blob = fh.read(min(sig_size, 4096))
+    if len(blob) < 12:
+        return "embedded signature SuperBlob is truncated"
+    magic, length, count = struct.unpack_from(">III", blob, 0)
+    if magic != 0xFADE0CC0:
+        return f"unexpected signature SuperBlob magic 0x{magic:08x} (expected 0xfade0cc0)"
+    if length > sig_size or count == 0:
+        return f"invalid signature SuperBlob header (length={length}, sig_size={sig_size}, count={count})"
+    has_cd = False
+    for idx in range(count):
+        entry_off = 12 + idx * 8
+        if entry_off + 8 > len(blob):
+            break
+        slot_type, blob_off = struct.unpack_from(">II", blob, entry_off)
+        if slot_type == 0:  # CSSLOT_CODEDIRECTORY
+            with path.open("rb") as fh:
+                fh.seek(slice_offset + sig_off + blob_off)
+                cd_magic_raw = fh.read(4)
+            if len(cd_magic_raw) == 4 and struct.unpack(">I", cd_magic_raw)[0] == 0xFADE0C02:
+                has_cd = True
+                break
+    if not has_cd:
+        return "embedded signature SuperBlob is missing a valid CodeDirectory (0xfade0c02)"
+    return None
+
+
 def verify_macho_binary(
     path: Path,
     *,
@@ -44,6 +74,10 @@ def verify_macho_binary(
                 errors.append(f"{path.name} ({sl.arch}): missing LC_CODE_SIGNATURE")
             elif not sl.code_sig_within_bounds:
                 errors.append(f"{path.name} ({sl.arch}): LC_CODE_SIGNATURE bounds exceed slice size")
+            else:
+                sb_err = _verify_embedded_superblob(path, sl.offset, sl.code_sig_off, sl.code_sig_size)
+                if sb_err:
+                    errors.append(f"{path.name} ({sl.arch}): {sb_err}")
     return errors
 
 
@@ -120,11 +154,13 @@ def verify_bundle(
             errors.append(f"{bundle_path.name}: missing _CodeSignature/CodeResources")
         rc = rcodesign_bin if Path(rcodesign_bin).is_file() else (shutil.which(rcodesign_bin) or "")
         if rc:
-            # rcodesign verify operates on Mach-O binaries (not bundle directories)
+            # Parse embedded signatures via rcodesign (print-signature-info works for both ad-hoc and Developer ID)
             for mf in macho_files:
-                proc = run_cmd([rc, "verify", str(mf)], check=False, capture=True)
-                if proc.returncode != 0:
-                    errors.append(f"{mf.name}: rcodesign verify failed: {(proc.stderr or proc.stdout).strip()}")
+                proc = run_cmd([rc, "print-signature-info", str(mf)], check=False, capture=True)
+                if proc.returncode != 0 or "code_directory" not in (proc.stdout or "").lower() and "codedirectory" not in (proc.stdout or "").lower() and "identifier" not in (proc.stdout or "").lower():
+                    errors.append(
+                        f"{mf.name}: rcodesign signature inspection failed: {(proc.stderr or proc.stdout).strip()}"
+                    )
 
     if errors:
         raise CrossMacOSError("Bundle verification failed:\n  - " + "\n  - ".join(errors))

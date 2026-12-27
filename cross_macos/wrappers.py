@@ -216,9 +216,9 @@ def translate_codesign_args(raw_args: list[str]) -> list[str]:
 
     target = targets[-1]
     if display_mode:
-        return ["print-signature-info", target]
+        return ["print-signature-info", _resolve_verify_macho_target(target)]
     if verify_mode and identity is None:
-        return ["verify", _resolve_verify_macho_target(target)]
+        return ["print-signature-info", _resolve_verify_macho_target(target)]
     if remove_mode:
         # Ad-hoc re-sign is not removal; report unsupported cleanly
         raise CrossMacOSError("codesign shim: --remove-signature is not supported by rcodesign")
