@@ -61,16 +61,23 @@ elif [ "$TOOLCHAIN_MODE" = "url" ]; then
 elif [ "$TOOLCHAIN_MODE" = "xcfetch" ]; then
   : "${XCFETCH_COOKIES_B64:?set XCFETCH_COOKIES_B64 when TOOLCHAIN_MODE=xcfetch}"
   : "${XCODE_VERSION:=Xcode 27.3}"
-  mkdir -p "${HOME}/.config/xcfetch" /tmp/xcfetch-work
-  printf '%s' "$XCFETCH_COOKIES_B64" | base64 -d > "${HOME}/.config/xcfetch/cookies.json"
-  chmod 600 "${HOME}/.config/xcfetch/cookies.json"
-  go install github.com/lbr77/xcfetch@latest
-  xcfetch xcode download "$XCODE_VERSION" --out /tmp/xcfetch-work
-  XIP="$(find /tmp/xcfetch-work -maxdepth 1 -name '*.xip' | head -n1)"
-  git clone --depth 1 https://github.com/saagarjha/unxip /tmp/xcfetch-work/unxip
-  (cd /tmp/xcfetch-work/unxip && go build -o /tmp/xcfetch-work/unxip-bin .)
-  (cd "$ROOT/Applications" && /tmp/xcfetch-work/unxip-bin "$XIP")
-  rm -rf /tmp/xcfetch-work
+  (
+    umask 077
+    work="$(mktemp -d)"
+    trap 'rm -rf -- "$work"' EXIT
+    mkdir -p "$work/home/.config/xcfetch"
+    printf '%s' "$XCFETCH_COOKIES_B64" | base64 -d > "$work/home/.config/xcfetch/cookies.json"
+    unset XCFETCH_COOKIES_B64
+    GOBIN="$work/bin" go install github.com/lbr77/xcfetch@latest
+    HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" "$work/bin/xcfetch" xcode download "$XCODE_VERSION" --out "$work"
+    rm -f "$work/home/.config/xcfetch/cookies.json"
+    XIP="$(find "$work" -maxdepth 1 -name '*.xip' -print -quit)"
+    test -n "$XIP"
+    git clone --depth 1 https://github.com/saagarjha/unxip "$work/unxip"
+    (cd "$work/unxip" && go build -o "$work/unxip-bin" .)
+    (cd "$ROOT/Applications" && "$work/unxip-bin" "$XIP")
+  )
+  unset XCFETCH_COOKIES_B64
 else
   echo "error: unknown TOOLCHAIN_MODE=$TOOLCHAIN_MODE" >&2
   exit 2

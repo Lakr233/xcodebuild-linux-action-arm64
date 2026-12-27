@@ -8,7 +8,7 @@ inputs:
     required: false
     default: "/tmp/idroid-work"
   free-disk-space:
-    description: "Remove unused preinstalled runner toolchains (.NET, Android SDK, GHC, CodeQL) before setup."
+    description: "On GitHub-hosted runners only, remove unused preinstalled runner toolchains (.NET, Android SDK, GHC, CodeQL) before setup."
     required: false
     default: "true"
   mount-workspace:
@@ -81,6 +81,9 @@ inputs:
     default: "1500"
 
 outputs:
+  cleanup:
+    description: "Run this script in an always() step after the last guest command."
+    value: ${{ steps.bind.outputs.cleanup }}
   root:
     description: "Host path to the macOS guest rootfs."
     value: ${{ steps.init.outputs.root }}
@@ -113,7 +116,7 @@ runs:
           echo "error: this action requires an ARM64 Linux runner (e.g. ubuntu-24.04-arm), got $(uname -s)/$ARCH" >&2
           exit 1
         fi
-        if [ "$INPUT_FREE_DISK" = "true" ]; then
+        if [[ "$INPUT_FREE_DISK" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]; then
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/.ghcup || true
         fi
         sudo mkdir -p "$INPUT_WORK_DIR"
@@ -171,14 +174,27 @@ runs:
 
     - name: Bind-mount project workspace into /work/workspace
       if: ${{ inputs.mount-workspace == 'true' }}
+      id: bind
       shell: bash
       env:
         INPUT_PROJECT_DIR: ${{ inputs.project-dir }}
+        GUEST_ROOT: ${{ steps.init.outputs.root }}
       run: |
         set -euo pipefail
-        PROJ_DIR="${INPUT_PROJECT_DIR:-$GITHUB_WORKSPACE}"
-        mkdir -p "${{ steps.init.outputs.root }}/work/workspace"
-        sudo mount --bind "$PROJ_DIR" "${{ steps.init.outputs.root }}/work/workspace"
+        target="$GUEST_ROOT/work/workspace"
+        mkdir -p "$target"
+        if mountpoint -q "$target"; then
+          echo "Workspace already mounted" >&2
+          exit 1
+        fi
+        cleanup="$(mktemp "$RUNNER_TEMP/idroid-unmount.XXXXXXXX")"
+        sudo mount --bind "${INPUT_PROJECT_DIR:-$GITHUB_WORKSPACE}" "$target"
+        trap 'sudo umount -- "$target"' ERR
+        mount_id="$(findmnt -nro ID -M "$target")"
+        printf 'target=%q\nmount_id=%q\n' "$target" "$mount_id" > "$cleanup"
+        cat "$GITHUB_ACTION_PATH/scripts/unmount-workspace.sh" >> "$cleanup"
+        echo "cleanup=$cleanup" >> "$GITHUB_OUTPUT"
+        trap - ERR
 
     - name: Pre-fetch SwiftPM packages and binary XCFrameworks on Linux
       if: ${{ inputs.prepare-swiftpm == 'true' }}
