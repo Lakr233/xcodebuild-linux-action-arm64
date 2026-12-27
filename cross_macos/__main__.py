@@ -271,6 +271,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="Require --arches on every Mach-O inside a bundle, including helpers")
     p_ver.add_argument("--require-signed", action="store_true", default=False)
 
+    p_ver.add_argument("--check-linkage", action="store_true",
+                       help="Check a main executable's direct LC_LOAD_DYLIB paths and relative LC_RPATH entries")
     parsed = parser.parse_args(args_list)
     try:
         if parsed.command == "setup":
@@ -278,7 +280,11 @@ def main(argv: list[str] | None = None) -> int:
         if parsed.command == "package":
             return _cmd_package(parsed)
         if parsed.command == "verify":
-            return _cmd_verify(parsed)
+            result = _cmd_verify(parsed)
+            if parsed.check_linkage:
+                from .linkage import audit_linkage
+                audit_linkage(Path(parsed.path).resolve())
+            return result
     except CrossMacOSError as exc:
         print(f"[macos-cross] ERROR: {exc}", file=sys.stderr, flush=True)
         return 1
