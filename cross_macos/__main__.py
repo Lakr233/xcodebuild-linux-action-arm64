@@ -9,12 +9,17 @@ import sys
 from pathlib import Path
 
 from .apple_clt import fetch_or_locate_sdk
-from .common import CrossMacOSError, get_input, log, parse_bool, register_cleanup_path
+from .common import CrossMacOSError, get_input, log, parse_bool, register_cleanup_path, set_output
 from .package import PackageRequest, run_package
-from .signing import NotaryConfig, SigningConfig
-from .tools import DEFAULT_RCODESIGN_VERSION, provision_toolchain
+from .signing import NotaryConfig, SigningConfig, notarize_artifact, sign_bundle, sign_macho_binary
+from .tools import DEFAULT_RCODESIGN_VERSION, provision_release_tools, provision_toolchain
 from .verify import verify_bundle, verify_dmg, verify_macho_binary, verify_pkg, verify_xcframework
-from .wrappers import generate_toolchain_wrappers, run_codesign_shim, run_ld64_wrapper
+from .wrappers import (
+    generate_release_tool_wrappers,
+    generate_toolchain_wrappers,
+    run_codesign_shim,
+    run_ld64_wrapper,
+)
 
 
 def _sdk_cache_scope(root: Path, url: str, version: str) -> Path:
@@ -38,6 +43,16 @@ def _default_work_dir() -> Path:
 
 
 def _cmd_setup(args: argparse.Namespace) -> int:
+    skip_sdk = (
+        args.skip_sdk
+        if args.skip_sdk is not None
+        else parse_bool(get_input("skip-sdk"), False)
+    )
+    install_rcodesign = (
+        args.install_rcodesign
+        if args.install_rcodesign is not None
+        else parse_bool(get_input("install-rcodesign", "true"), True)
+    )
     accept = args.accept_apple_sdk_license or parse_bool(get_input("accept-apple-sdk-license"), False)
     sdk_cache = Path(args.sdk_cache_dir or get_input("sdk-cache-dir") or str(_default_cache_dir())).expanduser().resolve()
     work_dir = Path(args.work_dir or get_input("work-dir") or str(_default_work_dir())).expanduser().resolve()
@@ -57,6 +72,24 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         if args.scrub_sdk_on_post is not None
         else parse_bool(get_input("scrub-sdk-on-post", "true"), True)
     )
+    repo_root = Path(__file__).resolve().parent.parent
+
+    if skip_sdk:
+        if local_sdk or sdk_url:
+            raise CrossMacOSError("skip-sdk cannot be combined with local-sdk-path or sdk-archive-url")
+        release_bins = provision_release_tools(
+            work_dir,
+            auto_install=True,
+            install_rcodesign=install_rcodesign,
+            rcodesign_version=rcodesign_ver,
+        )
+        generate_release_tool_wrappers(
+            work_dir=work_dir,
+            repo_root=repo_root,
+            bins=release_bins,
+            install_codesign_shim=codesign_shim and install_rcodesign,
+        )
+        return 0
 
     bins = provision_toolchain(work_dir, auto_install=True, rcodesign_version=rcodesign_ver)
     sdk = fetch_or_locate_sdk(
@@ -72,7 +105,6 @@ def _cmd_setup(args: argparse.Namespace) -> int:
     if scrub_sdk and not local_sdk and not sdk.from_cache:
         register_cleanup_path(sdk.staging_dir or sdk_cache)
 
-    repo_root = Path(__file__).resolve().parent.parent
     generate_toolchain_wrappers(
         work_dir=work_dir,
         repo_root=repo_root,
@@ -97,8 +129,14 @@ def _cmd_package(args: argparse.Namespace) -> int:
 
     app_name = pick(args.app_name, "app-name")
     bundle_id = pick(args.bundle_id, "bundle-id")
-    if not app_name or not bundle_id:
+    bundle_type = pick(args.bundle_type, "bundle-type", "app").lower()
+    build_pkg = pick_bool(args.build_pkg, "build-pkg", False)
+    if not app_name:
+        raise CrossMacOSError("app-name is required")
+    if bundle_type != "binary" and not bundle_id:
         raise CrossMacOSError("Both app-name and bundle-id are required")
+    if bundle_type == "binary" and build_pkg and not bundle_id:
+        raise CrossMacOSError("bundle-id is required when build-pkg is enabled")
 
     rcodesign_bin = os.environ.get("MACOS_CROSS_RCODESIGN", "rcodesign")
     signing = SigningConfig(
@@ -128,19 +166,21 @@ def _cmd_package(args: argparse.Namespace) -> int:
         key_id=pick(args.asc_key_id, "app-store-connect-key-id"),
         issuer_id=pick(args.asc_issuer_id, "app-store-connect-issuer-id"),
         private_key=pick(args.asc_private_key, "app-store-connect-private-key"),
+        api_key_path=pick(args.asc_api_key_file, "app-store-connect-api-key-file"),
         rcodesign_bin=rcodesign_bin,
     )
 
     slices_raw = pick(args.xcframework_slices, "xcframework-slices")
     slices = [line.strip() for line in slices_raw.splitlines() if line.strip()]
 
+    default_build_dmg = bundle_type != "binary"
     req = PackageRequest(
         app_name=app_name,
         bundle_id=bundle_id,
         version=pick(args.version, "version", "1.0.0"),
         build_number=pick(args.build_number, "build-number"),
         min_macos_version=pick(args.min_macos_version, "min-macos-version", "13.0"),
-        bundle_type=pick(args.bundle_type, "bundle-type", "app").lower(),
+        bundle_type=bundle_type,
         bundle_extension=pick(args.bundle_extension, "bundle-extension"),
         arm64_binary=pick(args.arm64_binary, "arm64-binary"),
         x64_binary=pick(args.x64_binary, "x64-binary"),
@@ -154,9 +194,9 @@ def _cmd_package(args: argparse.Namespace) -> int:
         strip_symbols=pick_bool(args.strip_symbols, "strip-symbols", True),
         extract_dsym=pick_bool(args.extract_dsym, "extract-dsym", False),
         archive_format=pick(args.archive_format, "archive-format"),
-        build_dmg=pick_bool(args.build_dmg, "build-dmg", True),
+        build_dmg=pick_bool(args.build_dmg, "build-dmg", default_build_dmg),
         dmg_out=pick(args.dmg_out, "dmg-out"),
-        build_pkg=pick_bool(args.build_pkg, "build-pkg", False),
+        build_pkg=build_pkg,
         pkg_install_location=pick(args.pkg_install_location, "pkg-install-location"),
         pkg_scripts_dir=pick(args.pkg_scripts_dir, "pkg-scripts-dir"),
         build_xcframework=pick_bool(args.build_xcframework, "build-xcframework", False),
@@ -169,6 +209,55 @@ def _cmd_package(args: argparse.Namespace) -> int:
         verify=pick_bool(args.verify, "verify", True),
     )
     run_package(req)
+    return 0
+
+
+def _cmd_sign(args: argparse.Namespace) -> int:
+    target = Path(args.path).expanduser().resolve()
+    p12_password = args.p12_password or os.environ.get("MACOS_P12_PASSWORD", "") or os.environ.get("P12_PASSWORD", "")
+    identity = args.codesign_identity or ("developer-id" if (args.p12_file or args.p12_base64) else "adhoc")
+    cfg = SigningConfig(
+        identity=identity,
+        p12_file=args.p12_file,
+        p12_base64=args.p12_base64,
+        p12_password=p12_password,
+        entitlements_path=args.entitlements,
+        hardened_runtime=bool(args.hardened_runtime),
+        timestamp=bool(args.timestamp),
+        rcodesign_bin=os.environ.get("MACOS_CROSS_RCODESIGN", "rcodesign"),
+    )
+    if target.is_dir():
+        if args.output:
+            raise CrossMacOSError("--output is only supported when signing a standalone Mach-O file")
+        sign_bundle(target, cfg)
+        if args.verify:
+            verify_bundle(target, require_signed=identity.lower() not in ("none", "skip", "unsigned"))
+        return 0
+    out_path = Path(args.output).expanduser().resolve() if args.output else None
+    signed = sign_macho_binary(
+        target,
+        cfg,
+        output_path=out_path,
+        overwrite=args.overwrite,
+        verify=args.verify,
+    )
+    set_output("signed-path", str(signed))
+    return 0
+
+
+def _cmd_notarize(args: argparse.Namespace) -> int:
+    target = Path(args.path).expanduser().resolve()
+    cfg = NotaryConfig(
+        key_id=args.asc_key_id or os.environ.get("ASC_KEY_ID", ""),
+        issuer_id=args.asc_issuer_id or os.environ.get("ASC_ISSUER_ID", ""),
+        private_key=args.asc_private_key or os.environ.get("ASC_PRIVATE_KEY_P8", ""),
+        api_key_path=args.asc_api_key_file,
+        rcodesign_bin=os.environ.get("MACOS_CROSS_RCODESIGN", "rcodesign"),
+    )
+    submission_id = notarize_artifact(target, cfg, staple=args.staple, timeout=args.timeout)
+    if submission_id:
+        set_output("submission-id", submission_id)
+        print(submission_id, flush=True)
     return 0
 
 
@@ -214,6 +303,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_setup = sub.add_parser("setup", help="Provision LLVM, rcodesign, Apple CLT SDK, and cross-compile wrappers")
+    p_setup.add_argument("--skip-sdk", action=argparse.BooleanOptionalAction, default=None)
+    p_setup.add_argument("--install-rcodesign", action=argparse.BooleanOptionalAction, default=None)
     p_setup.add_argument("--accept-apple-sdk-license", action="store_true", default=False)
     p_setup.add_argument("--sdk-cache-dir", default="")
     p_setup.add_argument("--work-dir", default="")
@@ -269,7 +360,30 @@ def main(argv: list[str] | None = None) -> int:
     p_pkg.add_argument("--asc-key-id", default="")
     p_pkg.add_argument("--asc-issuer-id", default="")
     p_pkg.add_argument("--asc-private-key", default="")
+    p_pkg.add_argument("--asc-api-key-file", default="")
     p_pkg.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None)
+
+    p_sign = sub.add_parser("sign", help="Sign a standalone Mach-O binary or macOS bundle with rcodesign")
+    p_sign.add_argument("path")
+    p_sign.add_argument("--output", default="", help="Stage and sign a copy at this path without modifying source")
+    p_sign.add_argument("--overwrite", action="store_true", default=False)
+    p_sign.add_argument("--codesign-identity", default="")
+    p_sign.add_argument("--p12-file", default="")
+    p_sign.add_argument("--p12-base64", default="")
+    p_sign.add_argument("--p12-password", default="")
+    p_sign.add_argument("--entitlements", default="")
+    p_sign.add_argument("--hardened-runtime", action=argparse.BooleanOptionalAction, default=False)
+    p_sign.add_argument("--timestamp", action=argparse.BooleanOptionalAction, default=True)
+    p_sign.add_argument("--verify", action=argparse.BooleanOptionalAction, default=True)
+
+    p_notary = sub.add_parser("notarize", help="Submit a .dmg, .pkg, or .zip artifact to Apple Notary API")
+    p_notary.add_argument("path")
+    p_notary.add_argument("--staple", action=argparse.BooleanOptionalAction, default=None)
+    p_notary.add_argument("--timeout", type=int, default=1800)
+    p_notary.add_argument("--asc-key-id", default="")
+    p_notary.add_argument("--asc-issuer-id", default="")
+    p_notary.add_argument("--asc-private-key", default="")
+    p_notary.add_argument("--asc-api-key-file", default="")
 
     p_ver = sub.add_parser("verify", help="Verify a standalone Mach-O, macOS .app, plugin, .dmg, .pkg, or .xcframework")
     p_ver.add_argument("--expect-entitlements", metavar="PLIST",
@@ -288,6 +402,10 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_setup(parsed)
         if parsed.command == "package":
             return _cmd_package(parsed)
+        if parsed.command == "sign":
+            return _cmd_sign(parsed)
+        if parsed.command == "notarize":
+            return _cmd_notarize(parsed)
         if parsed.command == "verify":
             result = _cmd_verify(parsed)
             if parsed.check_linkage:

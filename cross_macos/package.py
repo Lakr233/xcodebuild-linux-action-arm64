@@ -17,19 +17,27 @@ from .dmg import create_udzo_dmg
 from .icns import build_icns
 from .macho import MH_DYLIB, inspect_macho
 from .pkg import create_flat_pkg
-from .signing import NotaryConfig, SigningConfig, notarize_and_staple, sign_artifact, sign_bundle
-from .verify import verify_bundle, verify_dmg, verify_pkg, verify_xcframework
+from .signing import (
+    NotaryConfig,
+    SigningConfig,
+    notarize_and_staple,
+    notarize_artifact,
+    sign_artifact,
+    sign_bundle,
+    sign_macho_binary,
+)
+from .verify import verify_bundle, verify_dmg, verify_macho_binary, verify_pkg, verify_xcframework
 from .xcframework import create_xcframework, parse_slice_spec_string
 
 
 @dataclass
 class PackageRequest:
     app_name: str
-    bundle_id: str
+    bundle_id: str = ""
     version: str = "1.0.0"
     build_number: str = ""
     min_macos_version: str = "13.0"
-    bundle_type: str = "app"  # app | plugin | framework
+    bundle_type: str = "app"  # app | plugin | framework | binary
     bundle_extension: str = ""
     arm64_binary: str = ""
     x64_binary: str = ""
@@ -278,6 +286,22 @@ def _merge_universal_binary(arm64_path: Path, x64_path: Path, dest: Path) -> Pat
 
 def run_package(req: PackageRequest) -> dict[str, str]:
     """Execute the complete packaging, signing, notarization, and verification pipeline."""
+    if req.bundle_type not in ("app", "plugin", "framework", "binary"):
+        raise CrossMacOSError(
+            f"Unsupported bundle-type: {req.bundle_type!r} (expected app, plugin, framework, or binary)"
+        )
+    if req.bundle_type == "binary":
+        if req.app_bundle:
+            raise CrossMacOSError("bundle-type 'binary' requires arm64-binary and/or x64-binary, not app-bundle")
+        if req.frameworks_dir or req.icon_path or req.resources_dir or req.info_plist_extra:
+            raise CrossMacOSError(
+                "bundle-type 'binary' does not support frameworks-dir, icon-path, resources-dir, or info-plist-extra"
+            )
+        if req.build_pkg and not req.bundle_id:
+            raise CrossMacOSError("bundle-id is required when build-pkg is enabled for bundle-type 'binary'")
+    elif not req.bundle_id and not (req.build_xcframework and not (req.arm64_binary or req.x64_binary or req.app_bundle)):
+        raise CrossMacOSError("Both app-name and bundle-id are required")
+
     if req.frameworks_dir and (req.app_bundle or req.bundle_type != "app" or not (req.arm64_binary or req.x64_binary)):
         raise CrossMacOSError("frameworks-dir requires an app built from binaries")
     out_dir = Path(req.out_dir).resolve()
@@ -291,9 +315,11 @@ def run_package(req: PackageRequest) -> dict[str, str]:
     archive_paths: list[str] = []
     archive_checksums: list[str] = []
     app_paths: list[str] = []
+    binary_paths: list[str] = []
     dmg_paths: list[str] = []
     pkg_paths: list[str] = []
     dsym_paths: list[str] = []
+    notary_submission_ids: list[str] = []
 
     is_signed = (req.signing.identity or "adhoc").strip().lower() not in ("none", "skip", "unsigned")
     ext = _default_extension(req.bundle_type, req.bundle_extension)
@@ -353,6 +379,104 @@ def run_package(req: PackageRequest) -> dict[str, str]:
     with tempfile.TemporaryDirectory(prefix="macos-pkg-work-") as tmp:
         tmp_dir = Path(tmp)
         for label, expected_arches, bin_path in variants:
+            if req.bundle_type == "binary":
+                variant_stage = out_dir / f"binary-{label}"
+                if variant_stage.exists():
+                    shutil.rmtree(variant_stage)
+                variant_stage.mkdir(parents=True, exist_ok=True)
+                dest_bin = variant_stage / req.app_name
+
+                if label == "universal":
+                    _merge_universal_binary(
+                        Path(req.arm64_binary).resolve(),
+                        Path(req.x64_binary).resolve(),
+                        dest_bin,
+                    )
+                else:
+                    assert bin_path is not None
+                    if not bin_path.is_file():
+                        raise CrossMacOSError(f"Binary not found: {bin_path}")
+                    shutil.copy2(bin_path, dest_bin)
+                    ensure_executable(dest_bin)
+
+                dsym_zip = _extract_dsym_and_strip(
+                    dest_bin,
+                    label=f"{req.app_name}-{label}",
+                    out_dir=out_dir,
+                    extract_dsym=req.extract_dsym,
+                    strip_symbols=req.strip_symbols,
+                )
+                if dsym_zip:
+                    dsym_paths.append(str(dsym_zip))
+
+                sign_macho_binary(dest_bin, req.signing, verify=False)
+                if req.verify:
+                    errors = verify_macho_binary(
+                        dest_bin,
+                        expected_arches=expected_arches or None,
+                        require_signed=is_signed,
+                    )
+                    if errors:
+                        raise CrossMacOSError("Mach-O verification failed:\n  - " + "\n  - ".join(errors))
+
+                binary_paths.append(str(dest_bin))
+
+                if req.archive_format:
+                    target = out_dir / f"{req.app_name}-{req.version}-{label}.{req.archive_format}"
+                    write_bundle_archive(dest_bin, target)
+                    if req.notarize and req.archive_format == "zip":
+                        sub_id = notarize_artifact(target, req.notary, staple=False)
+                        if sub_id:
+                            notary_submission_ids.append(sub_id)
+                    archive_paths.append(str(target))
+                    archive_checksums.append(sha256_file(target))
+
+                if req.build_dmg:
+                    if req.dmg_out and len(variants) == 1:
+                        dmg_target = Path(req.dmg_out).resolve()
+                    else:
+                        dmg_target = out_dir / f"{req.app_name}-{req.version}-{label}.dmg"
+                    create_udzo_dmg(
+                        variant_stage,
+                        dmg_target,
+                        volume_name=req.app_name,
+                        include_applications_symlink=False,
+                    )
+                    sign_artifact(dmg_target, req.signing)
+                    if req.notarize:
+                        sub_id = notarize_and_staple(dmg_target, req.notary)
+                        if sub_id:
+                            notary_submission_ids.append(sub_id)
+                    if req.verify:
+                        verify_dmg(dmg_target)
+                    dmg_paths.append(str(dmg_target))
+                    outputs[f"dmg-{label}-path"] = str(dmg_target)
+
+                if req.build_pkg:
+                    install_loc = req.pkg_install_location or "/usr/local/bin"
+                    pkg_target = out_dir / f"{req.app_name}-{req.version}-{label}.pkg"
+                    scripts_path = Path(req.pkg_scripts_dir).resolve() if req.pkg_scripts_dir else None
+                    create_flat_pkg(
+                        payload_root=variant_stage,
+                        pkg_out_path=pkg_target,
+                        bundle_id=req.bundle_id,
+                        version=req.version,
+                        title=req.app_name,
+                        install_location=install_loc,
+                        scripts_dir=scripts_path,
+                        arches=sorted(expected_arches) if expected_arches else None,
+                    )
+                    inst_cfg = req.installer_signing or req.signing
+                    sign_artifact(pkg_target, inst_cfg)
+                    if req.notarize:
+                        sub_id = notarize_and_staple(pkg_target, req.notary)
+                        if sub_id:
+                            notary_submission_ids.append(sub_id)
+                    if req.verify:
+                        verify_pkg(pkg_target)
+                    pkg_paths.append(str(pkg_target))
+                continue
+
             variant_stage = out_dir / f"bundle-{label}"
             variant_stage.mkdir(parents=True, exist_ok=True)
             dest_bundle = variant_stage / f"{req.app_name}{ext}"
@@ -423,7 +547,9 @@ def run_package(req: PackageRequest) -> dict[str, str]:
                 )
                 sign_artifact(dmg_target, req.signing)
                 if req.notarize:
-                    notarize_and_staple(dmg_target, req.notary)
+                    sub_id = notarize_and_staple(dmg_target, req.notary)
+                    if sub_id:
+                        notary_submission_ids.append(sub_id)
                 if req.verify:
                     verify_dmg(dmg_target)
                 dmg_paths.append(str(dmg_target))
@@ -449,7 +575,9 @@ def run_package(req: PackageRequest) -> dict[str, str]:
                 inst_cfg = req.installer_signing or req.signing
                 sign_artifact(pkg_target, inst_cfg)
                 if req.notarize:
-                    notarize_and_staple(pkg_target, req.notary)
+                    sub_id = notarize_and_staple(pkg_target, req.notary)
+                    if sub_id:
+                        notary_submission_ids.append(sub_id)
                 if req.verify:
                     verify_pkg(pkg_target)
                 pkg_paths.append(str(pkg_target))
@@ -475,6 +603,11 @@ def run_package(req: PackageRequest) -> dict[str, str]:
     if archive_paths:
         outputs["archive-paths"] = "\n".join(archive_paths)
         outputs["archive-checksums"] = "\n".join(archive_checksums)
+    if binary_paths:
+        outputs["binary-path"] = binary_paths[0]
+        outputs["binary-paths"] = "\n".join(binary_paths)
+    if notary_submission_ids:
+        outputs["notary-submission-ids"] = "\n".join(notary_submission_ids)
     outputs["app-path"] = app_paths[0] if app_paths else ""
     outputs["app-paths"] = "\n".join(app_paths)
     outputs["dmg-paths"] = "\n".join(dmg_paths)
