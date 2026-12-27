@@ -234,3 +234,16 @@ Your repository is mounted at `/work/workspace` inside the guest, so Linux steps
 ## License
 
 Released under the [MIT License](LICENSE). Zero Apple proprietary binaries or SDK files are committed to or redistributed by this repository; setting `accept-apple-sdk-license: "true"` confirms acceptance of the [Apple Xcode and Apple SDKs Agreement](https://www.apple.com/legal/sla/docs/xcode.pdf).
+
+### Persistent Linux runners
+
+Give concurrent jobs distinct work directories. Disk reclamation runs only on GitHub-hosted runners. The reusable workflow unmounts the guest workspace after use. For the root composite action, add this final step after all guest commands (assuming step ID `xcode`):
+
+```yaml
+- if: always() && steps.xcode.outputs.cleanup != ''
+  env:
+    CLEANUP: ${{ steps.xcode.outputs.cleanup }}
+  run: bash "$CLEANUP"
+```
+
+The helper checks the recorded mount ID. A killed runner may still require operator cleanup.

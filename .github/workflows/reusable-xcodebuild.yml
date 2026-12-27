@@ -76,6 +76,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Apple Xcode on ARM64 Linux & run command
+        id: guest
         uses: owngoal-dev/xcodebuild-linux-action-arm64@main
         with:
           enable-network: ${{ inputs.enable-network }}
@@ -89,3 +90,9 @@ jobs:
           toolchain-url: ${{ inputs.toolchain-url }}
           xcfetch-cookies-b64: ${{ secrets.XCFETCH_COOKIES_B64 }}
           command: ${{ inputs.command }}
+
+      - name: Unmount guest workspace
+        if: always() && steps.guest.outputs.cleanup != ''
+        env:
+          CLEANUP: ${{ steps.guest.outputs.cleanup }}
+        run: bash "$CLEANUP"
