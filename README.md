@@ -200,6 +200,8 @@ Your repository is mounted at `/work/workspace` inside the guest, so Linux steps
 | `prepare-swiftpm` | `"false"` | Pre-fetch SwiftPM deps, submodules & binary `.xcframework`s on Linux. |
 | `enable-network` | `"true"` | Enable guest DNS (`idroid-dns`), host CA sync & proxy forwarding. |
 | `toolchain-mode` | `"release"` | `release`, `url`, or `xcfetch`. |
+| `toolchain-sha256` | `""` | Trusted SHA-256 of the compressed primary archive in release or URL mode. |
+| `toolchain-extras-sha256` | `""` | Independent SHA-256 of the optional release extras. Pin both archives to verify both. Each pinned asset needs temporary disk space for one compressed download before extraction. Unpinned assets stream as usual. |
 | `toolchain-tag` | `"toolchain-xcode-27.3"` | Toolchain tag in [Releases](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/releases). |
 | `timeout` | `"1500"` | Timeout in seconds for `command`. |
 
