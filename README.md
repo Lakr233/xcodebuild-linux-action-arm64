@@ -219,21 +219,11 @@ Your repository is mounted at `/work/workspace` inside the guest, so Linux steps
 | `prepare-swiftpm` | `"false"` | Pre-fetch SwiftPM deps, submodules & binary `.xcframework`s on Linux. |
 | `enable-network` | `"true"` | Enable guest DNS (`idroid-dns`), host CA sync & proxy forwarding. |
 | `toolchain-mode` | `"release"` | `release`, `url`, or `xcfetch`. |
+| `toolchain-cache-dir` | `""` | Optional private local cache directory for SHA-256-pinned compressed toolchain archives only. |
 | `toolchain-sha256` | `""` | Trusted SHA-256 of the compressed primary archive in release or URL mode. |
 | `toolchain-extras-sha256` | `""` | Independent SHA-256 of the optional release extras. Pin both archives to verify both. Each pinned asset needs temporary disk space for one compressed download before extraction. Unpinned assets stream as usual. |
 | `toolchain-tag` | `"toolchain-xcode-27.3"` | Toolchain tag in [Releases](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/releases). |
 | `timeout` | `"1500"` | Timeout in seconds for `command`. |
-
-### Notes
-
-- **iDroid Toolchains** are synced weekly from `MiniMillionaire/macos-image` and published as `zstd` archives in [Releases](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/releases).
-- **iDroid Limitations**: runs headless as `root` on Linux `ext4` (no GPU/WindowServer, APFS `chflags`/`clonefile`, or macOS ACLs). Build with `CODE_SIGNING_ALLOWED=NO` inside iDroid, then sign/package on Linux with `actions/package` (`rcodesign`), `ldid`, or `dpkg-deb`.
-
----
-
-## License
-
-Released under the [MIT License](LICENSE). Zero Apple proprietary binaries or SDK files are committed to or redistributed by this repository; setting `accept-apple-sdk-license: "true"` confirms acceptance of the [Apple Xcode and Apple SDKs Agreement](https://www.apple.com/legal/sla/docs/xcode.pdf).
 
 ### Persistent Linux runners
 
@@ -247,3 +237,18 @@ Give concurrent jobs distinct work directories. Disk reclamation runs only on Gi
 ```
 
 The helper checks the recorded mount ID. A killed runner may still require operator cleanup.
+
+### Notes
+
+- **iDroid Toolchains** are synced weekly from `MiniMillionaire/macos-image` and published as `zstd` archives in [Releases](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/releases).
+- **iDroid Limitations**: runs headless as `root` on Linux `ext4` (no GPU/WindowServer, APFS `chflags`/`clonefile`, or macOS ACLs). Build with `CODE_SIGNING_ALLOWED=NO` inside iDroid, then sign/package on Linux with `actions/package` (`rcodesign`), `ldid`, or `dpkg-deb`.
+
+---
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for scope boundaries, security invariants, PR queue limits, and review criteria.
+
+## License
+
+Released under the [MIT License](LICENSE). Zero Apple proprietary binaries or SDK files are committed to or redistributed by this repository; setting `accept-apple-sdk-license: "true"` confirms acceptance of the [Apple Xcode and Apple SDKs Agreement](https://www.apple.com/legal/sla/docs/xcode.pdf).
