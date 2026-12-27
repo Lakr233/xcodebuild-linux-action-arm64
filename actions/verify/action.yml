@@ -10,6 +10,15 @@ inputs:
   require-signed:
     description: Require embedded signature structure for binaries or bundles.
     default: "false"
+  check-linkage:
+    description: Check direct dependencies and relative RPATHs of a Mach-O executable.
+    default: "false"
+  expect-entitlements:
+    description: Plist of required XML entitlement values for every slice of a Mach-O file.
+    default: ""
+  nested-arches:
+    description: Require arches on all nested Mach-O files in a bundle.
+    default: "false"
 runs:
   using: composite
   steps:
@@ -18,20 +27,35 @@ runs:
         TARGET_PATH: ${{ inputs.path }}
         TARGET_ARCHES: ${{ inputs.arches }}
         REQUIRE_SIGNED: ${{ inputs.require-signed }}
+        CHECK_LINKAGE: ${{ inputs.check-linkage }}
+        EXPECT_ENTITLEMENTS: ${{ inputs.expect-entitlements }}
+        NESTED_ARCHES: ${{ inputs.nested-arches }}
       run: |
         set -euo pipefail
         : "${TARGET_PATH:?path is required}"
         args=()
-        case "$REQUIRE_SIGNED" in
-          true) args+=(--require-signed) ;;
-          false) ;;
-          *) echo "require-signed must be true or false" >&2; exit 2 ;;
-        esac
+        add_flag() {
+          case "$2" in
+            true) args+=("--$1") ;;
+            false) ;;
+            *) echo "$1 must be true or false" >&2; exit 2 ;;
+          esac
+        }
+        add_flag require-signed "$REQUIRE_SIGNED"
+        add_flag check-linkage "$CHECK_LINKAGE"
+        add_flag nested-arches "$NESTED_ARCHES"
+        if [[ -n "$EXPECT_ENTITLEMENTS" ]]; then
+          args+=("--expect-entitlements=$EXPECT_ENTITLEMENTS")
+        fi
+        if [[ "$CHECK_LINKAGE" == true && ! -f "$TARGET_PATH" ]]; then
+          echo "check-linkage requires an executable file" >&2
+          exit 2
+        fi
         if [[ -n "$TARGET_ARCHES" ]]; then args+=(--arches "$TARGET_ARCHES"); fi
         case "${TARGET_PATH,,}" in
           *.dmg|*.pkg|*.xcframework)
             if (( ${#args[@]} )); then
-              echo "arches and require-signed only apply to binaries and bundles" >&2
+              echo "Verification options only apply to binaries and bundles" >&2
               exit 2
             fi ;;
         esac

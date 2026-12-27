@@ -205,6 +205,20 @@ jobs:
           build-dmg: "true"
           out-dir: /tmp/e2e/out-rust
 
+      - name: Check universal bundle and nested architectures
+        uses: ./actions/verify
+        with:
+          path: ${{ steps.pkg-rust.outputs.app-path }}
+          arches: arm64,x86_64
+          nested-arches: "true"
+          require-signed: "true"
+
+      - name: Check direct dependencies of the Darwin CGO executable
+        uses: ./actions/verify
+        with:
+          path: /tmp/e2e/go/demo-arm64
+          check-linkage: "true"
+
       - name: Package Go CGO app + verify codesign shim
         id: pkg-go
         uses: ./actions/package
