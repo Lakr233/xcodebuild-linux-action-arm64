@@ -212,6 +212,28 @@ jobs:
           x64-binary: /tmp/e2e/go/demo-x64
           build-dmg: "true"
           out-dir: /tmp/e2e/out-go
+          archive-format: tar.gz
+
+      - name: Verify signed app archives after extraction
+        env:
+          ARCHIVES: ${{ steps.pkg-go.outputs.archive-paths }}
+          DIGESTS: ${{ steps.pkg-go.outputs.archive-checksums }}
+          APPS: ${{ steps.pkg-go.outputs.app-paths }}
+        run: |
+          set -euo pipefail
+          mapfile -t archives <<< "$ARCHIVES"
+          mapfile -t digests <<< "$DIGESTS"
+          mapfile -t apps <<< "$APPS"
+          for arch in arm64 x86_64; do
+            i=0
+            if [[ "$arch" == x86_64 ]]; then i=1; fi
+            printf '%s  %s\n' "${digests[i]}" "${archives[i]}" | sha256sum --check -
+            dest="$(mktemp -d)"
+            tar -xzf "${archives[i]}" -C "$dest"
+            diff -r --no-dereference "${apps[i]}" "$dest/GoDemo.app"
+            test -x "$dest/GoDemo.app/Contents/MacOS/GoDemo"
+            python3 -m cross_macos verify "$dest/GoDemo.app" --arches "$arch" --require-signed
+          done
 
       - name: Package VST3 plugin + Flat pkg + XCFramework
         id: pkg-plugin
