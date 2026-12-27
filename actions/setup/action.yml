@@ -19,6 +19,10 @@ inputs:
     description: "Optional HTTPS URL to a prepackaged .tar.zst/.tar.xz/.tar.gz/.zip archive containing MacOSX.sdk."
     required: false
     default: ""
+  sdk-archive-sha256:
+    description: "Expected SHA-256 of sdk-archive-url (64 hex digits). Downloads and verifies a fresh archive before extraction."
+    required: false
+    default: ""
   local-sdk-path:
     description: "Optional local path to an already-staged MacOSX.sdk directory."
     required: false

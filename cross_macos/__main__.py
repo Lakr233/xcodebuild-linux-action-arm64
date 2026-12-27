@@ -56,12 +56,13 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         accept_apple_sdk_license=accept,
         local_sdk_path=local_sdk,
         sdk_archive_url=sdk_url,
+        sdk_archive_sha256=args.sdk_archive_sha256 or get_input("sdk-archive-sha256"),
         sdk_version=sdk_version,
     )
 
     # Register ephemeral SDK directory for unconditional teardown scrubbing in post.mjs
     if scrub_sdk and not local_sdk and not sdk.from_cache:
-        register_cleanup_path(sdk_cache)
+        register_cleanup_path(sdk.staging_dir or sdk_cache)
 
     repo_root = Path(__file__).resolve().parent.parent
     generate_toolchain_wrappers(
@@ -190,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     p_setup.add_argument("--work-dir", default="")
     p_setup.add_argument("--local-sdk-path", default="")
     p_setup.add_argument("--sdk-archive-url", default="")
+    p_setup.add_argument("--sdk-archive-sha256", default="")
     p_setup.add_argument("--sdk-version", default="")
     p_setup.add_argument("--deployment-target", default="")
     p_setup.add_argument("--rcodesign-version", default="")

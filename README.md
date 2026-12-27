@@ -122,6 +122,7 @@ Set `universal: "true"` to merge `arm64-binary` + `x64-binary` via `llvm-lipo` i
 | `sdk-version` | `"latest-universal"` | `"latest-universal"` (newest `arm64+x86_64` CLT), `"latest"`, or major version (`"26"`, `"15"`, `"27"`). |
 | `sdk-cache-dir` | `RUNNER_TEMP/macos-cross-sdk` | Staging directory for `MacOSX.sdk` and `libclang_rt.osx.a`. |
 | `sdk-archive-url` | `""` | Custom `.tar.zst`/`.tar.xz`/`.tar.gz`/`.zip` URL containing `MacOSX.sdk`. |
+| `sdk-archive-sha256` | `""` | Expected 64-hex-digit SHA-256 of `sdk-archive-url` (CLI: `--sdk-archive-sha256`). Downloads into an isolated directory and verifies before extraction; omit `local-sdk-path`. |
 | `local-sdk-path` | `""` | Pre-staged local `MacOSX.sdk` directory. |
 | `deployment-target` | `"13.0"` | Default `MACOSX_DEPLOYMENT_TARGET`. |
 | `rcodesign-version` | `"0.29.0"` | `apple-codesign` (`rcodesign`) release version (SHA-256 verified). |
