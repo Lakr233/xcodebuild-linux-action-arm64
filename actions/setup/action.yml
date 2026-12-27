@@ -1,0 +1,73 @@
+name: "Setup macOS Cross-Compilation Toolchain on Linux"
+description: "Provision Apple MacOSX.sdk (CLT), LLVM/ld64.lld, rcodesign, codesign shim, and C/ObjC/C++/Rust/Go/CMake/Meson/Zig cross-compile wrappers on Linux with guaranteed post-job SDK cleanup."
+author: "owngoal-dev"
+
+inputs:
+  accept-apple-sdk-license:
+    description: "Set to 'true' to confirm acceptance of the Apple Xcode and Apple SDKs Agreement when downloading MacOSX.sdk directly from Apple CDN."
+    required: false
+    default: "false"
+  sdk-version:
+    description: "Apple CLT SDK selection: 'latest-universal' (newest SDK with arm64+x86_64 clang_rt, default), 'latest', or major version such as '26', '15', '27'."
+    required: false
+    default: "latest-universal"
+  sdk-cache-dir:
+    description: "Directory where MacOSX.sdk and libclang_rt.osx.a are staged (defaults to RUNNER_TEMP/macos-cross-sdk)."
+    required: false
+    default: ""
+  sdk-archive-url:
+    description: "Optional HTTPS URL to a prepackaged .tar.zst/.tar.xz/.tar.gz/.zip archive containing MacOSX.sdk."
+    required: false
+    default: ""
+  local-sdk-path:
+    description: "Optional local path to an already-staged MacOSX.sdk directory."
+    required: false
+    default: ""
+  work-dir:
+    description: "Directory for generated compiler/linker wrappers, CMake/Meson files, and rcodesign binary."
+    required: false
+    default: ""
+  deployment-target:
+    description: "Default MACOSX_DEPLOYMENT_TARGET for generated wrappers (e.g. '13.0')."
+    required: false
+    default: "13.0"
+  rcodesign-version:
+    description: "apple-codesign (rcodesign) release version to install on Linux."
+    required: false
+    default: "0.29.0"
+  install-codesign-shim:
+    description: "Install a 'codesign' shim on PATH translating common codesign(1) calls to rcodesign."
+    required: false
+    default: "true"
+  scrub-sdk-on-post:
+    description: "Unconditionally remove ephemeral staged Apple SDK files in the post-job hook."
+    required: false
+    default: "true"
+
+outputs:
+  sdk-path:
+    description: "Absolute path to staged MacOSX.sdk."
+  sdk-version:
+    description: "Detected MacOSX SDK version string."
+  clang-rt-path:
+    description: "Absolute path to staged libclang_rt.osx.a (if extracted)."
+  rcodesign-path:
+    description: "Absolute path to rcodesign binary."
+  codesign-shim-path:
+    description: "Absolute path to generated codesign shim (if installed)."
+  bin-dir:
+    description: "Directory added to PATH containing macos-*-clang, macos-ld64-*, macos-go-*, and LLVM wrappers."
+  cmake-toolchain-arm64:
+    description: "Path to generated CMake toolchain file for macOS arm64."
+  cmake-toolchain-x64:
+    description: "Path to generated CMake toolchain file for macOS x86_64."
+  meson-cross-arm64:
+    description: "Path to generated Meson cross file for macOS arm64."
+  meson-cross-x64:
+    description: "Path to generated Meson cross file for macOS x86_64."
+
+runs:
+  using: "node24"
+  main: "../../dist/setup.mjs"
+  post: "../../dist/post.mjs"
+  post-if: "always()"

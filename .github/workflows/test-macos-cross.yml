@@ -1,0 +1,226 @@
+name: macOS Cross-Compile & Packaging E2E (Linux)
+
+on:
+  pull_request:
+    paths:
+      - "actions/**"
+      - "cross_macos/**"
+      - "dist/**"
+      - "tests/**"
+      - ".github/workflows/test-macos-cross.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "actions/**"
+      - "cross_macos/**"
+      - "dist/**"
+      - "tests/**"
+      - ".github/workflows/test-macos-cross.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: Unit Tests (Python + Node post scrubber)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+  e2e-linux-cross:
+    name: E2E Cross-Build & Package (${{ matrix.runner }})
+    needs: unit-tests
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust (arm64 + x86_64 macOS targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Setup macOS Cross-Compilation Toolchain
+        id: setup
+        uses: ./actions/setup
+        with:
+          accept-apple-sdk-license: "true"
+          sdk-version: "latest-universal"
+          deployment-target: "13.0"
+
+      - name: Build Objective-C + CMake app (arm64 & x86_64) + static lib
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/e2e/objc /tmp/e2e/icon
+          cat << 'EOF' > /tmp/e2e/objc/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.20)
+          project(ObjCDemo OBJC C)
+          add_executable(ObjCDemo main.m)
+          target_link_libraries(ObjCDemo PRIVATE "-framework Foundation")
+          add_library(DemoKit SHARED libdemo.c)
+          set_target_properties(DemoKit PROPERTIES
+            MACOSX_RPATH ON
+            INSTALL_NAME_DIR "@rpath"
+          )
+          EOF
+
+          cat << 'EOF' > /tmp/e2e/objc/main.m
+          #import <Foundation/Foundation.h>
+          int main(int argc, const char *argv[]) {
+            @autoreleasepool {
+              if (@available(macOS 13.0, *)) {
+                NSLog(@"ObjCDemo ready");
+              }
+            }
+            return 0;
+          }
+          EOF
+
+          cat << 'EOF' > /tmp/e2e/objc/libdemo.c
+          int demo_add(int a, int b) { return a + b; }
+          EOF
+
+          mkdir -p /tmp/e2e/objc/include
+          echo 'int demo_add(int a, int b);' > /tmp/e2e/objc/include/demo.h
+
+          cmake -S /tmp/e2e/objc -B /tmp/e2e/objc/build-arm64 -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_MACOS_ARM64" -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/e2e/objc/build-arm64 --parallel
+
+          cmake -S /tmp/e2e/objc -B /tmp/e2e/objc/build-x64 -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_MACOS_X64" -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/e2e/objc/build-x64 --parallel
+
+          # Generate a test 128x128 PNG icon
+          python3 - << 'PY'
+          import struct, zlib
+          from pathlib import Path
+          def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+          w = h = 128
+          ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+          raw = b"".join(b"\x00" + (b"\x10\x70\xe0\xff" * w) for _ in range(h))
+          Path("/tmp/e2e/icon/app.png").write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+          PY
+
+      - name: Build Rust macOS binaries (arm64 & x86_64)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/e2e/rust/src
+          cat << 'EOF' > /tmp/e2e/rust/Cargo.toml
+          [package]
+          name = "rust-macos-demo"
+          version = "0.1.0"
+          edition = "2021"
+          EOF
+          cat << 'EOF' > /tmp/e2e/rust/src/main.rs
+          fn main() { println!("hello from rust on macos"); }
+          EOF
+          cargo build --manifest-path /tmp/e2e/rust/Cargo.toml --release --target aarch64-apple-darwin
+          cargo build --manifest-path /tmp/e2e/rust/Cargo.toml --release --target x86_64-apple-darwin
+
+      - name: Build Go CGO macOS binaries (arm64 & x86_64)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/e2e/go
+          cat << 'EOF' > /tmp/e2e/go/go.mod
+          module demo
+          go 1.24
+          EOF
+          cat << 'EOF' > /tmp/e2e/go/main.go
+          package main
+          /*
+          #include <stdlib.h>
+          static int answer(void) { return 42; }
+          */
+          import "C"
+          import "fmt"
+          func main() { fmt.Println(int(C.answer())) }
+          EOF
+          (cd /tmp/e2e/go && macos-go-arm64 build -o /tmp/e2e/go/demo-arm64 .)
+          (cd /tmp/e2e/go && macos-go-x64 build -o /tmp/e2e/go/demo-x64 .)
+
+      - name: Package Objective-C app (thin split + dSYM + icon + DMG + Flat pkg)
+        id: pkg-objc
+        uses: ./actions/package
+        with:
+          app-name: ObjCDemo
+          bundle-id: dev.owngoal.objcdemo
+          version: "1.2.0"
+          arm64-binary: /tmp/e2e/objc/build-arm64/ObjCDemo
+          x64-binary: /tmp/e2e/objc/build-x64/ObjCDemo
+          icon-path: /tmp/e2e/icon/app.png
+          extract-dsym: "true"
+          build-dmg: "true"
+          build-pkg: "true"
+          out-dir: /tmp/e2e/out-objc
+
+      - name: Package Rust Universal app (arm64 + x86_64 merged DMG)
+        id: pkg-rust
+        uses: ./actions/package
+        with:
+          app-name: RustDemo
+          bundle-id: dev.owngoal.rustdemo
+          version: "1.0.0"
+          arm64-binary: /tmp/e2e/rust/target/aarch64-apple-darwin/release/rust-macos-demo
+          x64-binary: /tmp/e2e/rust/target/x86_64-apple-darwin/release/rust-macos-demo
+          universal: "true"
+          build-dmg: "true"
+          out-dir: /tmp/e2e/out-rust
+
+      - name: Package Go CGO app + verify codesign shim
+        id: pkg-go
+        uses: ./actions/package
+        with:
+          app-name: GoDemo
+          bundle-id: dev.owngoal.godemo
+          version: "1.0.0"
+          arm64-binary: /tmp/e2e/go/demo-arm64
+          x64-binary: /tmp/e2e/go/demo-x64
+          build-dmg: "true"
+          out-dir: /tmp/e2e/out-go
+
+      - name: Package VST3 plugin + Flat pkg + XCFramework
+        id: pkg-plugin
+        uses: ./actions/package
+        with:
+          app-name: DemoSynth
+          bundle-id: dev.owngoal.demosynth.vst3
+          version: "1.0.0"
+          bundle-type: "plugin"
+          bundle-extension: ".vst3"
+          arm64-binary: /tmp/e2e/objc/build-arm64/libDemoKit.dylib
+          build-dmg: "false"
+          build-pkg: "true"
+          build-xcframework: "true"
+          xcframework-name: DemoKit.xcframework
+          xcframework-slices: |
+            /tmp/e2e/objc/build-arm64/libDemoKit.dylib;headers=/tmp/e2e/objc/include;platform=macos
+          out-dir: /tmp/e2e/out-plugin
+
+      - name: Smoke-check codesign shim and outputs
+        run: |
+          set -euo pipefail
+          codesign -v "${{ steps.pkg-rust.outputs.app-path }}"
+          codesign -v "${{ steps.pkg-go.outputs.app-path }}"
+          test -f "${{ steps.pkg-objc.outputs.dmg-arm64-path }}"
+          test -f "${{ steps.pkg-objc.outputs.dmg-x64-path }}"
+          test -f "${{ steps.pkg-rust.outputs.dmg-universal-path }}"
+          test -f "${{ steps.pkg-plugin.outputs.xcframework-zip-path }}"
+          test -n "${{ steps.pkg-plugin.outputs.xcframework-checksum }}"
+          ls -lh /tmp/e2e/out-objc /tmp/e2e/out-rust /tmp/e2e/out-go /tmp/e2e/out-plugin

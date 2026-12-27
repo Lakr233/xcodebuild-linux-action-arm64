@@ -1,0 +1,189 @@
+name: "Package, Sign, Notarize & Verify macOS Artifacts on Linux"
+description: "Assemble, strip, extract .dSYM, bottom-up sign (rcodesign), notarize (Apple Notary API), package (.app/.vst3/.bundle/.framework, UDIF .dmg, Flat .pkg, .xcframework), and verify macOS artifacts on Linux."
+author: "owngoal-dev"
+
+inputs:
+  app-name:
+    description: "Display name and executable/bundle stem (e.g. MyApp)."
+    required: true
+  bundle-id:
+    description: "Reverse-DNS CFBundleIdentifier (e.g. com.example.myapp)."
+    required: true
+  version:
+    description: "Marketing version (CFBundleShortVersionString)."
+    required: false
+    default: "1.0.0"
+  build-number:
+    description: "Build version (CFBundleVersion; defaults to version)."
+    required: false
+    default: ""
+  min-macos-version:
+    description: "LSMinimumSystemVersion in Info.plist."
+    required: false
+    default: "13.0"
+  bundle-type:
+    description: "Bundle layout: 'app', 'plugin', or 'framework'."
+    required: false
+    default: "app"
+  bundle-extension:
+    description: "Custom bundle extension (e.g. '.vst3', '.clap', '.component', '.bundle'; defaults by bundle-type)."
+    required: false
+    default: ""
+  arm64-binary:
+    description: "Path to compiled arm64 Mach-O binary."
+    required: false
+    default: ""
+  x64-binary:
+    description: "Path to compiled x86_64 Mach-O binary."
+    required: false
+    default: ""
+  universal:
+    description: "Merge arm64-binary and x64-binary into a single universal Mach-O via llvm-lipo."
+    required: false
+    default: "false"
+  app-bundle:
+    description: "Path to a pre-built .app / plugin bundle to sign, verify, and package."
+    required: false
+    default: ""
+  resources-dir:
+    description: "Optional directory whose contents are copied into Contents/Resources."
+    required: false
+    default: ""
+  icon-path:
+    description: "Optional .png or .icns icon path embedded as Contents/Resources/AppIcon.icns."
+    required: false
+    default: ""
+  info-plist-extra:
+    description: "Optional plist file whose keys are merged into generated Info.plist."
+    required: false
+    default: ""
+  out-dir:
+    description: "Output directory for bundles, .dmg, .pkg, .dSYM.zip, and .xcframework."
+    required: false
+    default: "dist-macos"
+  strip-symbols:
+    description: "Strip local symbols with llvm-strip -x after optional dSYM extraction."
+    required: false
+    default: "true"
+  extract-dsym:
+    description: "Extract debug symbols via dsymutil and zip as .dSYM.zip."
+    required: false
+    default: "false"
+  build-dmg:
+    description: "Create a compressed HFS+ UDIF (UDZO) .dmg disk image."
+    required: false
+    default: "true"
+  dmg-out:
+    description: "Optional explicit output path for the generated .dmg (when building a single variant)."
+    required: false
+    default: ""
+  build-pkg:
+    description: "Create an Apple Product Archive Flat .pkg installer."
+    required: false
+    default: "false"
+  pkg-install-location:
+    description: "Install destination for Flat .pkg (defaults to /Applications, or /Library/Audio/Plug-Ins/VST3 for .vst3)."
+    required: false
+    default: ""
+  pkg-scripts-dir:
+    description: "Optional directory containing preinstall / postinstall scripts for Flat .pkg."
+    required: false
+    default: ""
+  build-xcframework:
+    description: "Create an .xcframework bundle and zipped archive with SHA-256 checksum."
+    required: false
+    default: "false"
+  xcframework-name:
+    description: "Output filename for .xcframework (defaults to <app-name>.xcframework)."
+    required: false
+    default: ""
+  xcframework-slices:
+    description: "Newline-separated slice specs: '<path>[;headers=<dir>][;platform=<plat>][;variant=<var>][;dsym=<path>]'."
+    required: false
+    default: ""
+  codesign-identity:
+    description: "Signing mode: 'adhoc' (default), 'none', or a Developer ID certificate label (requires p12-base64)."
+    required: false
+    default: "adhoc"
+  p12-base64:
+    description: "Base64-encoded Developer ID Application .p12 certificate."
+    required: false
+    default: ""
+  p12-password:
+    description: "Password for p12-base64."
+    required: false
+    default: ""
+  entitlements:
+    description: "Optional path to entitlements XML plist."
+    required: false
+    default: ""
+  hardened-runtime:
+    description: "Enable Hardened Runtime flag (automatically enabled for Developer ID signing)."
+    required: false
+    default: "false"
+  timestamp:
+    description: "Request Apple TSA timestamp for Developer ID signatures."
+    required: false
+    default: "true"
+  installer-identity:
+    description: "Optional Developer ID Installer label for signing Flat .pkg."
+    required: false
+    default: ""
+  installer-p12-base64:
+    description: "Optional Base64-encoded Developer ID Installer .p12 certificate for Flat .pkg."
+    required: false
+    default: ""
+  installer-p12-password:
+    description: "Password for installer-p12-base64."
+    required: false
+    default: ""
+  notarize:
+    description: "Submit generated .dmg / .pkg to Apple Notary API and staple the ticket."
+    required: false
+    default: "false"
+  app-store-connect-key-id:
+    description: "App Store Connect API Key ID for notarization."
+    required: false
+    default: ""
+  app-store-connect-issuer-id:
+    description: "App Store Connect API Issuer ID for notarization."
+    required: false
+    default: ""
+  app-store-connect-private-key:
+    description: "App Store Connect API .p8 private key (raw PEM or base64) for notarization."
+    required: false
+    default: ""
+  verify:
+    description: "Run structural and Mach-O/signature verification on all produced artifacts."
+    required: false
+    default: "true"
+
+outputs:
+  app-path:
+    description: "Path to the primary packaged bundle."
+  app-paths:
+    description: "Newline-separated list of all packaged bundle paths."
+  dmg-paths:
+    description: "Newline-separated list of generated .dmg paths."
+  dmg-arm64-path:
+    description: "Generated arm64 .dmg path (when built)."
+  dmg-x64-path:
+    description: "Generated x86_64 .dmg path (when built)."
+  dmg-universal-path:
+    description: "Generated universal .dmg path (when built)."
+  pkg-paths:
+    description: "Newline-separated list of generated Flat .pkg paths."
+  dsym-paths:
+    description: "Newline-separated list of generated .dSYM.zip paths."
+  xcframework-path:
+    description: "Generated .xcframework directory path."
+  xcframework-zip-path:
+    description: "Generated .xcframework.zip archive path."
+  xcframework-checksum:
+    description: "SHA-256 hex digest of the zipped .xcframework."
+
+runs:
+  using: "node24"
+  main: "../../dist/package.mjs"
+  post: "../../dist/post.mjs"
+  post-if: "always()"
