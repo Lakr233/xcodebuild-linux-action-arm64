@@ -7,6 +7,7 @@ and SwiftPM (`swift test --package-path Packages/<pkg>`) resolve completely offl
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 import pathlib
@@ -136,6 +137,14 @@ def copy_checkout(cached: pathlib.Path, dst: pathlib.Path) -> None:
     shutil.copytree(cached, dst, symlinks=True)
 
 
+def archive_sha256(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as archive:
+        for chunk in iter(lambda: archive.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def fetch_binary_target(
     identity: str,
     location: str,
@@ -147,18 +156,25 @@ def fetch_binary_target(
     guest_artifacts_dir: str,
     zip_cache_dir: pathlib.Path,
 ) -> dict:
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", checksum):
+        raise ValueError(f"Invalid SwiftPM SHA-256 for {target_name}")
+    checksum = checksum.lower()
+    zip_cache_dir.mkdir(parents=True, exist_ok=True)
+    cached_zip = zip_cache_dir / f"{checksum}.zip"
+    if not cached_zip.is_file() or archive_sha256(cached_zip) != checksum:
+        print(f"[prepare-swiftpm] downloading binary target {target_name}...", flush=True)
+        # Parallel targets may share a checksum. Publish only a complete, verified file.
+        with tempfile.TemporaryDirectory(dir=zip_cache_dir) as staging:
+            tmp = pathlib.Path(staging) / "artifact.zip"
+            run(["curl", "-fsSL", "-o", str(tmp), "--", url])
+            if archive_sha256(tmp) != checksum:
+                raise RuntimeError(f"SwiftPM SHA-256 mismatch for {target_name}")
+            tmp.replace(cached_zip)
+
     dst = artifacts_dir / identity / target_name
     if dst.exists():
         shutil.rmtree(dst)
     dst.mkdir(parents=True, exist_ok=True)
-
-    zip_cache_dir.mkdir(parents=True, exist_ok=True)
-    cached_zip = zip_cache_dir / f"{checksum}.zip"
-    if not cached_zip.exists():
-        print(f"[prepare-swiftpm] downloading binary target {target_name} ({url})...", flush=True)
-        tmp = cached_zip.with_suffix(".part")
-        run(["curl", "-fsSL", url, "-o", str(tmp)])
-        tmp.replace(cached_zip)
 
     # Native unzip preserves .framework symlinks (Python zipfile does not)
     run(["unzip", "-q", str(cached_zip), "-d", str(dst)])
