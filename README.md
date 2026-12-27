@@ -117,6 +117,20 @@ Set `universal: "true"` to merge `arm64-binary` + `x64-binary` via `llvm-lipo` i
 - **Relocatable executables**: pass `--check-linkage` to `verify path/to/App.app/Contents/MacOS/App` to flag non-relative RPATHs and unresolved direct LC_LOAD_DYLIB entries per slice. The check permits /usr/lib and /System/Library, expands executable/loader-relative paths and searches the executable’s RPATHs. It does not model transitive loads, weak links or runtime dyld behavior.
 - **Standalone binaries**: run `python3 -m cross_macos verify dist/tool --arches arm64,x86_64` on Linux to require both slices of a universal executable or dylib. Add `--require-signed` to check embedded signature structure in each slice. This does not validate certificate trust, notarization or runtime behavior.
 
+### SwiftPM executables built with a caller-provided Swift SDK
+
+For a Swift package, select a Darwin **Swift SDK** compatible with the host
+Swift toolchain. The macOS sysroot from `actions/setup` alone is insufficient.
+Use the identifiers reported by `swift sdk list` and separate SwiftPM scratch
+directories for the two targets. Resolve the executable under the directory
+reported by `swift build --show-bin-path` with the same SDK, scratch path
+and configuration used for the build.
+
+Pass each executable to `actions/verify` with its expected `arches` value
+(`arm64` or `x86_64`). For an app, pass those same paths to `actions/package`
+as `arm64-binary` and `x64-binary`. Use the iDroid workflow below for tests
+that must execute Darwin code.
+
 ### Verify an existing binary on Ubuntu
 
 With Python 3.11+ and no SDK setup, check a downloaded artifact in its own job. Signature checks inspect structure only.
