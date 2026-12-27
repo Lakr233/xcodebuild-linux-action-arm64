@@ -1,0 +1,25 @@
+name: Prepare macOS release tools on Linux
+description: Put lipo and optionally rcodesign on PATH without provisioning an Apple SDK.
+inputs:
+  install-rcodesign:
+    description: Set to false for unsigned builds that only need lipo.
+    required: false
+    default: "true"
+outputs:
+  lipo-path:
+    description: Absolute path to lipo.
+    value: ${{ steps.tools.outputs.lipo-path }}
+  rcodesign-path:
+    description: Absolute path to rcodesign if enabled.
+    value: ${{ steps.tools.outputs.rcodesign-path }}
+runs:
+  using: composite
+  steps:
+    - id: tools
+      shell: bash
+      env:
+        SIGNING_TOOLS: ${{ inputs.install-rcodesign }}
+      run: |
+        set -euo pipefail
+        export PYTHONPATH="$GITHUB_ACTION_PATH/../.."
+        python3 -P -m cross_macos.release_tools

@@ -58,6 +58,33 @@ jobs:
           go-version: "1.24"
           cache: false
 
+      - name: Prepare lipo without an SDK or signing tools
+        if: runner.arch == 'X64'
+        uses: ./actions/release-tools
+        with:
+          install-rcodesign: "false"
+      - name: Build and inspect a universal Go CLI on Linux
+        if: runner.arch == 'X64'
+        shell: bash
+        env:
+          GOOS: darwin
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          echo "DEMO=$work/demo" >> "$GITHUB_ENV"
+          cd "$work"
+          printf 'package main\nfunc main() {}\n' > main.go
+          GOARCH=amd64 go build -o intel main.go
+          GOARCH=arm64 go build -o apple main.go
+          lipo -create intel apple -output demo
+          lipo -verify_arch x86_64 arm64 demo
+      - uses: ./actions/verify
+        if: runner.arch == 'X64'
+        with:
+          path: ${{ env.DEMO }}
+          arches: arm64,x86_64
+
       - name: Setup macOS Cross-Compilation Toolchain
         id: setup
         uses: ./actions/setup
