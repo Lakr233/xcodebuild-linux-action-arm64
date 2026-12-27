@@ -103,6 +103,7 @@ def _cmd_package(args: argparse.Namespace) -> int:
     rcodesign_bin = os.environ.get("MACOS_CROSS_RCODESIGN", "rcodesign")
     signing = SigningConfig(
         identity=pick(args.codesign_identity, "codesign-identity", "adhoc"),
+        p12_file=pick(args.p12_file, "p12-file"),
         p12_base64=pick(args.p12_base64, "p12-base64"),
         p12_password=pick(args.p12_password, "p12-password"),
         entitlements_path=pick(args.entitlements, "entitlements"),
@@ -113,9 +114,11 @@ def _cmd_package(args: argparse.Namespace) -> int:
 
     inst_p12 = pick(args.installer_p12_base64, "installer-p12-base64")
     inst_signing: SigningConfig | None = None
-    if inst_p12:
+    inst_file = pick(args.installer_p12_file, "installer-p12-file")
+    if inst_p12 or inst_file:
         inst_signing = SigningConfig(
             identity=pick(args.installer_identity, "installer-identity", "Developer ID Installer"),
+            p12_file=inst_file,
             p12_base64=inst_p12,
             p12_password=pick(args.installer_p12_password, "installer-p12-password"),
             rcodesign_bin=rcodesign_bin,
@@ -243,12 +246,14 @@ def main(argv: list[str] | None = None) -> int:
     p_pkg.add_argument("--xcframework-slices", default="")
     p_pkg.add_argument("--codesign-identity", default="")
     p_pkg.add_argument("--p12-base64", default="")
+    p_pkg.add_argument("--p12-file", default="")
     p_pkg.add_argument("--p12-password", default="")
     p_pkg.add_argument("--entitlements", default="")
     p_pkg.add_argument("--hardened-runtime", action=argparse.BooleanOptionalAction, default=None)
     p_pkg.add_argument("--timestamp", action=argparse.BooleanOptionalAction, default=None)
     p_pkg.add_argument("--installer-identity", default="")
     p_pkg.add_argument("--installer-p12-base64", default="")
+    p_pkg.add_argument("--installer-p12-file", default="")
     p_pkg.add_argument("--installer-p12-password", default="")
     p_pkg.add_argument("--notarize", action=argparse.BooleanOptionalAction, default=None)
     p_pkg.add_argument("--asc-key-id", default="")

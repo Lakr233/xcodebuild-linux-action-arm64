@@ -150,6 +150,7 @@ Key outputs & exported env vars: `sdk-path` (`SDKROOT`, `MACOSX_SDKROOT`), `sdk-
 | `xcframework-slices` option | optional | Append `;modulemap=path/to/custom.modulemap` to a slice with `;headers=include` to install Headers/module.modulemap. Omit when already present. |
 | `build-xcframework` / `xcframework-name` / `xcframework-slices` | `"false"` / auto / `""` | Build `.xcframework` + `.zip` + SHA-256 checksum. |
 | `codesign-identity` / `p12-base64` / `p12-password` / `entitlements` / `hardened-runtime` / `timestamp` | `"adhoc"` / `""` / ... | Bottom-up `rcodesign` signing (`"adhoc"`, `"none"`, or Developer ID `.p12`). |
+| `p12-file` / `installer-p12-file` | empty | Use caller-managed certificate files instead of the corresponding Base64 inputs. Password inputs are unchanged. Keep files outside the workspace and remove them after signing. |
 | `installer-identity` / `installer-p12-base64` / `installer-p12-password` | `""` | Optional Developer ID Installer `.p12` for Flat `.pkg`. |
 | `notarize` / `app-store-connect-{key-id,issuer-id,private-key}` | `"false"` / `""` | Apple Notary API submission + stapling. |
 | `verify` / `out-dir` | `"true"` / `"dist-macos"` | Structural/Mach-O/signature verification and artifact output directory. |
