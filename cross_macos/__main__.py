@@ -58,6 +58,12 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         else parse_bool(get_input("scrub-sdk-on-post", "true"), True)
     )
 
+    mode = args.mode or get_input("mode", "full")
+    if mode != "full":
+        from .tools import prepare_release_tools
+        prepare_release_tools(work_dir, mode, rcodesign_ver)
+        return 0
+
     bins = provision_toolchain(work_dir, auto_install=True, rcodesign_version=rcodesign_ver)
     sdk = fetch_or_locate_sdk(
         cache_dir=sdk_cache,
@@ -214,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_setup = sub.add_parser("setup", help="Provision LLVM, rcodesign, Apple CLT SDK, and cross-compile wrappers")
+    p_setup.add_argument("--mode", choices=("full", "lipo", "release"))
     p_setup.add_argument("--accept-apple-sdk-license", action="store_true", default=False)
     p_setup.add_argument("--sdk-cache-dir", default="")
     p_setup.add_argument("--work-dir", default="")

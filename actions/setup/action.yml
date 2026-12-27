@@ -3,6 +3,10 @@ description: "Provision Apple MacOSX.sdk (CLT), LLVM/ld64.lld, rcodesign, codesi
 author: "owngoal-dev"
 
 inputs:
+  mode:
+    description: "full provisions the SDK and compiler wrappers. lipo exposes only lipo. release adds rcodesign to lipo. Both lightweight modes require existing LLVM."
+    required: false
+    default: "full"
   accept-apple-sdk-license:
     description: "Set to 'true' to confirm acceptance of the Apple Xcode and Apple SDKs Agreement when downloading MacOSX.sdk directly from Apple CDN."
     required: false

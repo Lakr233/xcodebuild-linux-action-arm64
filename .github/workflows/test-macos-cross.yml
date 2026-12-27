@@ -60,9 +60,9 @@ jobs:
 
       - name: Prepare lipo without an SDK or signing tools
         if: runner.arch == 'X64'
-        uses: ./actions/release-tools
+        uses: ./actions/setup
         with:
-          install-rcodesign: "false"
+          mode: lipo
       - name: Build and inspect a universal Go CLI on Linux
         if: runner.arch == 'X64'
         shell: bash
@@ -84,6 +84,14 @@ jobs:
         with:
           path: ${{ env.DEMO }}
           arches: arm64,x86_64
+
+      - name: Prepare release tools without an SDK
+        uses: ./actions/setup
+        with:
+          mode: release
+      - run: |
+          command -v lipo
+          rcodesign --version
 
       - name: Setup macOS Cross-Compilation Toolchain
         id: setup

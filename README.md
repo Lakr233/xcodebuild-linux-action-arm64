@@ -135,6 +135,7 @@ With Python 3.11+ and no SDK setup, check a downloaded artifact in its own job. 
 | --- | --- | --- |
 | `accept-apple-sdk-license` | `"false"` | Confirm acceptance of Apple's Xcode & SDKs Agreement to stream `MacOSX.sdk` from Apple CDN. |
 | `sdk-version` | `"latest-universal"` | `"latest-universal"` (newest `arm64+x86_64` CLT), `"latest"`, or major version (`"26"`, `"15"`, `"27"`). |
+| `mode` | `full` | Use `lipo` for merging prebuilt Darwin slices or `release` for lipo plus rcodesign. Both require llvm-lipo on the host and skip SDKs, compiler wrappers and the codesign shim. Only `bin-dir` and, in release mode, `rcodesign-path` are set. Use `python3 -m cross_macos setup --mode lipo` from the CLI. |
 | `sdk-cache-dir` | `RUNNER_TEMP/macos-cross-sdk` | Cache root. Each custom archive URL or CLT version selector gets a separate subdirectory. Existing unscoped entries are ignored. Mutable URLs still need a SHA-256 pin for integrity. |
 | `sdk-archive-url` | `""` | Custom `.tar.zst`/`.tar.xz`/`.tar.gz`/`.zip` URL containing `MacOSX.sdk`. |
 | `sdk-archive-sha256` | `""` | Expected 64-hex-digit SHA-256 of `sdk-archive-url` (CLI: `--sdk-archive-sha256`). Downloads into an isolated directory and verifies before extraction; omit `local-sdk-path`. |

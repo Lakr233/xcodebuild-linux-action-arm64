@@ -11,7 +11,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from .common import CrossMacOSError, ensure_executable, host_arch, log, run_cmd, sha256_file
+from .common import CrossMacOSError, add_path, set_output, ensure_executable, host_arch, log, run_cmd, sha256_file
 
 DEFAULT_RCODESIGN_VERSION = "0.29.0"
 LLVM_PREFERRED_VERSIONS = (21, 20, 19, 18, 17)
@@ -176,3 +176,24 @@ def provision_toolchain(
         llvm_install_name_tool=llvm["llvm_install_name_tool"],
         rcodesign=rcodesign,
     )
+
+
+def prepare_release_tools(temp: Path, mode: str, version: str = DEFAULT_RCODESIGN_VERSION) -> None:
+    if mode not in ("lipo", "release"):
+        raise CrossMacOSError("Expected lipo or release mode")
+    lipo = _find_llvm_tool(("llvm-lipo", "lipo"))
+    if not lipo:
+        raise CrossMacOSError("Install LLVM (e.g. llvm-18 on Ubuntu 24.04) to provide llvm-lipo")
+    temp.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="macos-release-", dir=temp))
+    tools = root / "bin"
+    tools.mkdir()
+    (tools / "lipo").symlink_to(lipo.resolve())
+    if mode == "release":
+        signer = ensure_rcodesign(root, version)
+        target = tools / "rcodesign"
+        if signer != target:
+            target.symlink_to(signer.resolve())
+        set_output("rcodesign-path", str(target))
+    set_output("bin-dir", str(tools))
+    add_path(tools)
