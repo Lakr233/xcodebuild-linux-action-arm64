@@ -27,7 +27,7 @@ class FrameworkTests(unittest.TestCase):
         (fw / "Versions" / "Current").symlink_to("A")
         (fw / "Kit").symlink_to("Versions/Current/Kit")
         _embed_frameworks(self.src, self.app, {"arm64"})
-        dest = self.app / "Contents" / "Frameworks"
+        dest = (self.app / "Contents" / "Frameworks").resolve()
         self.assertTrue((dest / fw.name / "Kit").is_symlink())
         self.assertEqual((dest / fw.name / "Kit").read_bytes(), self.lib.read_bytes())
         targets = collect_bottom_up_targets(self.app)

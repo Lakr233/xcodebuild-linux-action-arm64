@@ -1,6 +1,7 @@
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,20 +13,24 @@ class ToolchainPins(unittest.TestCase):
             root = Path(tmp)
             scratch = root / "tmp"
             scratch.mkdir()
-            for tool, command in {
+            stubs = {
                 "gh": 'printf %s "$7"',
                 "curl": "printf primary",
                 "zstd": "cat",
                 "tar": 'cat >> "$TMPDIR/../extracted"',
-            }.items():
+            }
+            if not shutil.which("sha256sum", path=os.defpath):
+                stubs["sha256sum"] = 'exec shasum -a 256 "$@"'
+            for tool, command in stubs.items():
                 stub = root / tool
                 stub.write_text("#!/bin/sh\n" + command + "\n")
                 stub.chmod(0o755)
             env = dict(PATH=tmp + ":" + os.defpath, TMPDIR=str(scratch),
                        TOOLCHAIN_ASSET="primary", TOOLCHAIN_URL="https://example.invalid")
             env.update(inputs)
+            true_bin = shutil.which("true") or "/usr/bin/true"
             result = subprocess.run(
-                ["bash", "scripts/fetch-toolchain.sh", tmp, "/bin/true"],
+                ["bash", "scripts/fetch-toolchain.sh", tmp, true_bin],
                 env=env, capture_output=True, text=True,
             )
             self.assertEqual(result.returncode == 0, success, result.stderr)
