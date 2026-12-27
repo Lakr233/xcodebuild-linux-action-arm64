@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -14,6 +15,12 @@ from .signing import NotaryConfig, SigningConfig
 from .tools import DEFAULT_RCODESIGN_VERSION, provision_toolchain
 from .verify import verify_bundle, verify_dmg, verify_macho_binary, verify_pkg, verify_xcframework
 from .wrappers import generate_toolchain_wrappers, run_codesign_shim, run_ld64_wrapper
+
+
+def _sdk_cache_scope(root: Path, url: str, version: str) -> Path:
+    # Keep credentials and user-supplied paths out of cache directory names.
+    source = "url:" + url if url else "clt:" + version.strip().lower()
+    return root / hashlib.sha256(source.encode()).hexdigest()
 
 
 def _default_cache_dir() -> Path:
@@ -37,6 +44,7 @@ def _cmd_setup(args: argparse.Namespace) -> int:
     local_sdk = args.local_sdk_path or get_input("local-sdk-path")
     sdk_url = args.sdk_archive_url or get_input("sdk-archive-url")
     sdk_version = args.sdk_version or get_input("sdk-version", "latest-universal")
+    sdk_cache = _sdk_cache_scope(sdk_cache, sdk_url, sdk_version)
     dep_target = args.deployment_target or get_input("deployment-target", "13.0")
     rcodesign_ver = args.rcodesign_version or get_input("rcodesign-version", DEFAULT_RCODESIGN_VERSION)
     codesign_shim = (

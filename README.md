@@ -122,7 +122,7 @@ Set `universal: "true"` to merge `arm64-binary` + `x64-binary` via `llvm-lipo` i
 | --- | --- | --- |
 | `accept-apple-sdk-license` | `"false"` | Confirm acceptance of Apple's Xcode & SDKs Agreement to stream `MacOSX.sdk` from Apple CDN. |
 | `sdk-version` | `"latest-universal"` | `"latest-universal"` (newest `arm64+x86_64` CLT), `"latest"`, or major version (`"26"`, `"15"`, `"27"`). |
-| `sdk-cache-dir` | `RUNNER_TEMP/macos-cross-sdk` | Staging directory for `MacOSX.sdk` and `libclang_rt.osx.a`. |
+| `sdk-cache-dir` | `RUNNER_TEMP/macos-cross-sdk` | Cache root. Each custom archive URL or CLT version selector gets a separate subdirectory. Existing unscoped entries are ignored. Mutable URLs still need a SHA-256 pin for integrity. |
 | `sdk-archive-url` | `""` | Custom `.tar.zst`/`.tar.xz`/`.tar.gz`/`.zip` URL containing `MacOSX.sdk`. |
 | `sdk-archive-sha256` | `""` | Expected 64-hex-digit SHA-256 of `sdk-archive-url` (CLI: `--sdk-archive-sha256`). Downloads into an isolated directory and verifies before extraction; omit `local-sdk-path`. |
 | `local-sdk-path` | `""` | Pre-staged local `MacOSX.sdk` directory. |
