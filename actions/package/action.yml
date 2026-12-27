@@ -110,9 +110,13 @@ inputs:
     required: false
     default: ""
   codesign-identity:
-    description: "Signing mode: 'adhoc' (default), 'none', or a Developer ID certificate label (requires p12-base64)."
+    description: "Signing mode: 'adhoc' (default), 'none', or a Developer ID certificate label (requires p12-base64 or p12-file)."
     required: false
     default: "adhoc"
+  p12-file:
+    description: "Caller-managed certificate path instead of p12-base64. The caller must remove this file."
+    required: false
+    default: ""
   p12-base64:
     description: "Base64-encoded Developer ID Application .p12 certificate."
     required: false
@@ -135,6 +139,10 @@ inputs:
     default: "true"
   installer-identity:
     description: "Optional Developer ID Installer label for signing Flat .pkg."
+    required: false
+    default: ""
+  installer-p12-file:
+    description: "Caller-managed certificate path instead of installer-p12-base64. The caller must remove this file."
     required: false
     default: ""
   installer-p12-base64:

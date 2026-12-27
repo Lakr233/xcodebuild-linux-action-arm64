@@ -42,6 +42,7 @@ NESTED_BUNDLE_SUFFIXES = (
 class SigningConfig:
     identity: str = "adhoc"
     p12_base64: str = ""
+    p12_file: str = ""
     p12_password: str = ""
     entitlements_path: str = ""
     hardened_runtime: bool = False
@@ -145,6 +146,19 @@ def collect_bottom_up_targets(bundle_path: Path) -> list[Path]:
     return ordered
 
 
+def _certificate_path(cfg: SigningConfig) -> Path:
+    if cfg.p12_file:
+        if cfg.p12_base64:
+            raise CrossMacOSError("Specify only one of p12-file and p12-base64")
+        path = Path(cfg.p12_file).expanduser().resolve()
+        if not path.is_file():
+            raise CrossMacOSError("p12-file must point to a certificate file")
+        return path
+    if not cfg.p12_base64:
+        raise CrossMacOSError("Developer ID signing requires p12-file or p12-base64")
+    return _stage_p12(cfg.p12_base64)
+
+
 def _stage_p12(p12_base64: str) -> Path:
     mask_secret(p12_base64)
     try:
@@ -228,11 +242,7 @@ def sign_bundle(bundle_path: Path, cfg: SigningConfig) -> None:
     is_adhoc = identity.lower() in ("adhoc", "-")
     p12_path: Path | None = None
     if not is_adhoc:
-        if not cfg.p12_base64:
-            raise CrossMacOSError(
-                f"codesign-identity={identity!r} requires p12-base64 (or use 'adhoc' for ad-hoc signing)"
-            )
-        p12_path = _stage_p12(cfg.p12_base64)
+        p12_path = _certificate_path(cfg)
 
     targets = collect_bottom_up_targets(bundle_path)
     log(f"Signing {bundle_path.name} bottom-up ({len(targets)} target(s), mode={'adhoc' if is_adhoc else 'developer-id'})")
@@ -261,7 +271,7 @@ def sign_artifact(artifact_path: Path, cfg: SigningConfig) -> None:
         log(f"Skipping ad-hoc signature on {artifact_path.name} (requires Developer ID certificate)")
         return
     rcodesign = _resolve_rcodesign(cfg.rcodesign_bin)
-    p12_path = None if is_adhoc else _stage_p12(cfg.p12_base64)
+    p12_path = None if is_adhoc else _certificate_path(cfg)
     _sign_single(
         artifact_path,
         rcodesign=rcodesign,
