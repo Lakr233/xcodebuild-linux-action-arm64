@@ -47,6 +47,9 @@ inputs:
     description: "Optional companion Release asset providing arm64 Metal.xctoolchain (set empty string to skip)."
     required: false
     default: "xcode-27.3-metal.tar.zst"
+  toolchain-cache-dir:
+    description: "Optional private local directory for compressed SHA-256-pinned archives only."
+    default: ""
   toolchain-sha256:
     description: "Optional SHA-256 of the primary release or URL archive (64 hex digits)."
     required: false
@@ -152,6 +155,7 @@ runs:
         TOOLCHAIN_TAG: ${{ inputs.toolchain-tag }}
         TOOLCHAIN_ASSET: ${{ inputs.toolchain-asset }}
         TOOLCHAIN_EXTRAS_ASSET: ${{ inputs.toolchain-extras-asset }}
+        TOOLCHAIN_CACHE_DIR: ${{ inputs.toolchain-cache-dir }}
         TOOLCHAIN_SHA256: ${{ inputs.toolchain-sha256 }}
         TOOLCHAIN_EXTRAS_SHA256: ${{ inputs.toolchain-extras-sha256 }}
         TOOLCHAIN_URL: ${{ inputs.toolchain-url }}
