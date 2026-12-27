@@ -1,0 +1,260 @@
+"""CLI entrypoint for clean-room macOS cross-compilation, signing, packaging, and verification."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from .apple_clt import fetch_or_locate_sdk
+from .common import CrossMacOSError, get_input, log, parse_bool, register_cleanup_path
+from .package import PackageRequest, run_package
+from .signing import NotaryConfig, SigningConfig
+from .tools import DEFAULT_RCODESIGN_VERSION, provision_toolchain
+from .verify import verify_bundle, verify_dmg, verify_pkg, verify_xcframework
+from .wrappers import generate_toolchain_wrappers, run_codesign_shim, run_ld64_wrapper
+
+
+def _default_cache_dir() -> Path:
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    if runner_temp:
+        return Path(runner_temp) / "macos-cross-sdk"
+    return Path.home() / ".cache" / "macos-cross" / "sdk"
+
+
+def _default_work_dir() -> Path:
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    if runner_temp:
+        return Path(runner_temp) / "macos-cross-tools"
+    return Path.home() / ".cache" / "macos-cross" / "tools"
+
+
+def _cmd_setup(args: argparse.Namespace) -> int:
+    accept = args.accept_apple_sdk_license or parse_bool(get_input("accept-apple-sdk-license"), False)
+    sdk_cache = Path(args.sdk_cache_dir or get_input("sdk-cache-dir") or str(_default_cache_dir())).expanduser().resolve()
+    work_dir = Path(args.work_dir or get_input("work-dir") or str(_default_work_dir())).expanduser().resolve()
+    local_sdk = args.local_sdk_path or get_input("local-sdk-path")
+    sdk_url = args.sdk_archive_url or get_input("sdk-archive-url")
+    sdk_version = args.sdk_version or get_input("sdk-version", "latest-universal")
+    dep_target = args.deployment_target or get_input("deployment-target", "13.0")
+    rcodesign_ver = args.rcodesign_version or get_input("rcodesign-version", DEFAULT_RCODESIGN_VERSION)
+    codesign_shim = (
+        args.install_codesign_shim
+        if args.install_codesign_shim is not None
+        else parse_bool(get_input("install-codesign-shim", "true"), True)
+    )
+    scrub_sdk = (
+        args.scrub_sdk_on_post
+        if args.scrub_sdk_on_post is not None
+        else parse_bool(get_input("scrub-sdk-on-post", "true"), True)
+    )
+
+    bins = provision_toolchain(work_dir, auto_install=True, rcodesign_version=rcodesign_ver)
+    sdk = fetch_or_locate_sdk(
+        cache_dir=sdk_cache,
+        accept_apple_sdk_license=accept,
+        local_sdk_path=local_sdk,
+        sdk_archive_url=sdk_url,
+        sdk_version=sdk_version,
+    )
+
+    # Register ephemeral SDK directory for unconditional teardown scrubbing in post.mjs
+    if scrub_sdk and not local_sdk and not sdk.from_cache:
+        register_cleanup_path(sdk_cache)
+
+    repo_root = Path(__file__).resolve().parent.parent
+    generate_toolchain_wrappers(
+        work_dir=work_dir,
+        repo_root=repo_root,
+        sdk=sdk,
+        bins=bins,
+        deployment_target=dep_target,
+        install_codesign_shim=codesign_shim,
+    )
+    return 0
+
+
+def _cmd_package(args: argparse.Namespace) -> int:
+    def pick(cli_val: str | None, input_name: str, default: str = "") -> str:
+        if cli_val is not None and cli_val != "":
+            return cli_val
+        return get_input(input_name, default)
+
+    def pick_bool(cli_val: bool | None, input_name: str, default: bool) -> bool:
+        if cli_val is not None:
+            return cli_val
+        return parse_bool(get_input(input_name), default)
+
+    app_name = pick(args.app_name, "app-name")
+    bundle_id = pick(args.bundle_id, "bundle-id")
+    if not app_name or not bundle_id:
+        raise CrossMacOSError("Both app-name and bundle-id are required")
+
+    rcodesign_bin = os.environ.get("MACOS_CROSS_RCODESIGN", "rcodesign")
+    signing = SigningConfig(
+        identity=pick(args.codesign_identity, "codesign-identity", "adhoc"),
+        p12_base64=pick(args.p12_base64, "p12-base64"),
+        p12_password=pick(args.p12_password, "p12-password"),
+        entitlements_path=pick(args.entitlements, "entitlements"),
+        hardened_runtime=pick_bool(args.hardened_runtime, "hardened-runtime", False),
+        timestamp=pick_bool(args.timestamp, "timestamp", True),
+        rcodesign_bin=rcodesign_bin,
+    )
+
+    inst_p12 = pick(args.installer_p12_base64, "installer-p12-base64")
+    inst_signing: SigningConfig | None = None
+    if inst_p12:
+        inst_signing = SigningConfig(
+            identity=pick(args.installer_identity, "installer-identity", "Developer ID Installer"),
+            p12_base64=inst_p12,
+            p12_password=pick(args.installer_p12_password, "installer-p12-password"),
+            rcodesign_bin=rcodesign_bin,
+        )
+
+    notary = NotaryConfig(
+        key_id=pick(args.asc_key_id, "app-store-connect-key-id"),
+        issuer_id=pick(args.asc_issuer_id, "app-store-connect-issuer-id"),
+        private_key=pick(args.asc_private_key, "app-store-connect-private-key"),
+        rcodesign_bin=rcodesign_bin,
+    )
+
+    slices_raw = pick(args.xcframework_slices, "xcframework-slices")
+    slices = [line.strip() for line in slices_raw.splitlines() if line.strip()]
+
+    req = PackageRequest(
+        app_name=app_name,
+        bundle_id=bundle_id,
+        version=pick(args.version, "version", "1.0.0"),
+        build_number=pick(args.build_number, "build-number"),
+        min_macos_version=pick(args.min_macos_version, "min-macos-version", "13.0"),
+        bundle_type=pick(args.bundle_type, "bundle-type", "app").lower(),
+        bundle_extension=pick(args.bundle_extension, "bundle-extension"),
+        arm64_binary=pick(args.arm64_binary, "arm64-binary"),
+        x64_binary=pick(args.x64_binary, "x64-binary"),
+        universal=pick_bool(args.universal, "universal", False),
+        app_bundle=pick(args.app_bundle, "app-bundle"),
+        resources_dir=pick(args.resources_dir, "resources-dir"),
+        icon_path=pick(args.icon_path, "icon-path"),
+        info_plist_extra=pick(args.info_plist_extra, "info-plist-extra"),
+        out_dir=pick(args.out_dir, "out-dir", "dist-macos"),
+        strip_symbols=pick_bool(args.strip_symbols, "strip-symbols", True),
+        extract_dsym=pick_bool(args.extract_dsym, "extract-dsym", False),
+        build_dmg=pick_bool(args.build_dmg, "build-dmg", True),
+        dmg_out=pick(args.dmg_out, "dmg-out"),
+        build_pkg=pick_bool(args.build_pkg, "build-pkg", False),
+        pkg_install_location=pick(args.pkg_install_location, "pkg-install-location"),
+        pkg_scripts_dir=pick(args.pkg_scripts_dir, "pkg-scripts-dir"),
+        build_xcframework=pick_bool(args.build_xcframework, "build-xcframework", False),
+        xcframework_name=pick(args.xcframework_name, "xcframework-name"),
+        xcframework_slices=slices,
+        signing=signing,
+        installer_signing=inst_signing,
+        notarize=pick_bool(args.notarize, "notarize", False),
+        notary=notary,
+        verify=pick_bool(args.verify, "verify", True),
+    )
+    run_package(req)
+    return 0
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    target = Path(args.path).resolve()
+    arches = {a.strip() for a in args.arches.split(",") if a.strip()} if args.arches else None
+    suffix = target.suffix.lower()
+    if suffix == ".dmg":
+        verify_dmg(target)
+    elif suffix == ".pkg":
+        verify_pkg(target)
+    elif suffix == ".xcframework":
+        verify_xcframework(target)
+    else:
+        verify_bundle(target, expected_arches=arches, require_signed=args.require_signed)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    # Fast-path passthrough subcommands that receive arbitrary foreign flags
+    if args_list and args_list[0] == "ld64-wrap":
+        return run_ld64_wrapper(args_list[1:])
+    if args_list and args_list[0] == "codesign-shim":
+        return run_codesign_shim(args_list[1:])
+
+    parser = argparse.ArgumentParser(prog="cross_macos", description="Clean-room macOS cross-compile & package toolkit")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_setup = sub.add_parser("setup", help="Provision LLVM, rcodesign, Apple CLT SDK, and cross-compile wrappers")
+    p_setup.add_argument("--accept-apple-sdk-license", action="store_true", default=False)
+    p_setup.add_argument("--sdk-cache-dir", default="")
+    p_setup.add_argument("--work-dir", default="")
+    p_setup.add_argument("--local-sdk-path", default="")
+    p_setup.add_argument("--sdk-archive-url", default="")
+    p_setup.add_argument("--sdk-version", default="")
+    p_setup.add_argument("--deployment-target", default="")
+    p_setup.add_argument("--rcodesign-version", default="")
+    p_setup.add_argument("--install-codesign-shim", action=argparse.BooleanOptionalAction, default=None)
+    p_setup.add_argument("--scrub-sdk-on-post", action=argparse.BooleanOptionalAction, default=None)
+
+    p_pkg = sub.add_parser("package", help="Assemble, sign, package (.dmg/.pkg/.xcframework), notarize, and verify")
+    p_pkg.add_argument("--app-name", default="")
+    p_pkg.add_argument("--bundle-id", default="")
+    p_pkg.add_argument("--version", default="")
+    p_pkg.add_argument("--build-number", default="")
+    p_pkg.add_argument("--min-macos-version", default="")
+    p_pkg.add_argument("--bundle-type", default="")
+    p_pkg.add_argument("--bundle-extension", default="")
+    p_pkg.add_argument("--arm64-binary", default="")
+    p_pkg.add_argument("--x64-binary", default="")
+    p_pkg.add_argument("--universal", action=argparse.BooleanOptionalAction, default=None)
+    p_pkg.add_argument("--app-bundle", default="")
+    p_pkg.add_argument("--resources-dir", default="")
+    p_pkg.add_argument("--icon-path", default="")
+    p_pkg.add_argument("--info-plist-extra", default="")
+    p_pkg.add_argument("--out-dir", default="")
+    p_pkg.add_argument("--strip-symbols", action=argparse.BooleanOptionalAction, default=None)
+    p_pkg.add_argument("--extract-dsym", action=argparse.BooleanOptionalAction, default=None)
+    p_pkg.add_argument("--build-dmg", action=argparse.BooleanOptionalAction, default=None)
+    p_pkg.add_argument("--dmg-out", default="")
+    p_pkg.add_argument("--build-pkg", action=argparse.BooleanOptionalAction, default=None)
+    p_pkg.add_argument("--pkg-install-location", default="")
+    p_pkg.add_argument("--pkg-scripts-dir", default="")
+    p_pkg.add_argument("--build-xcframework", action=argparse.BooleanOptionalAction, default=None)
+    p_pkg.add_argument("--xcframework-name", default="")
+    p_pkg.add_argument("--xcframework-slices", default="")
+    p_pkg.add_argument("--codesign-identity", default="")
+    p_pkg.add_argument("--p12-base64", default="")
+    p_pkg.add_argument("--p12-password", default="")
+    p_pkg.add_argument("--entitlements", default="")
+    p_pkg.add_argument("--hardened-runtime", action=argparse.BooleanOptionalAction, default=None)
+    p_pkg.add_argument("--timestamp", action=argparse.BooleanOptionalAction, default=None)
+    p_pkg.add_argument("--installer-identity", default="")
+    p_pkg.add_argument("--installer-p12-base64", default="")
+    p_pkg.add_argument("--installer-p12-password", default="")
+    p_pkg.add_argument("--notarize", action=argparse.BooleanOptionalAction, default=None)
+    p_pkg.add_argument("--asc-key-id", default="")
+    p_pkg.add_argument("--asc-issuer-id", default="")
+    p_pkg.add_argument("--asc-private-key", default="")
+    p_pkg.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None)
+
+    p_ver = sub.add_parser("verify", help="Verify a macOS .app, plugin, .dmg, .pkg, or .xcframework")
+    p_ver.add_argument("path")
+    p_ver.add_argument("--arches", default="")
+    p_ver.add_argument("--require-signed", action="store_true", default=False)
+
+    parsed = parser.parse_args(args_list)
+    try:
+        if parsed.command == "setup":
+            return _cmd_setup(parsed)
+        if parsed.command == "package":
+            return _cmd_package(parsed)
+        if parsed.command == "verify":
+            return _cmd_verify(parsed)
+    except CrossMacOSError as exc:
+        print(f"[macos-cross] ERROR: {exc}", file=sys.stderr, flush=True)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

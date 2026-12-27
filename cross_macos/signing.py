@@ -1,0 +1,296 @@
+"""Bottom-up macOS bundle signing and Apple Notary API submission via rcodesign."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shutil
+import stat
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from .common import (
+    CrossMacOSError,
+    atomic_write_bytes,
+    atomic_write_text,
+    ensure_executable,
+    log,
+    mask_secret,
+    register_cleanup_path,
+    run_cmd,
+)
+from .macho import is_macho_file
+
+NESTED_BUNDLE_SUFFIXES = (
+    ".framework",
+    ".xpc",
+    ".appex",
+    ".app",
+    ".bundle",
+    ".plugin",
+    ".vst3",
+    ".clap",
+    ".component",
+    ".kext",
+    ".qlgenerator",
+)
+
+
+@dataclass
+class SigningConfig:
+    identity: str = "adhoc"
+    p12_base64: str = ""
+    p12_password: str = ""
+    entitlements_path: str = ""
+    hardened_runtime: bool = False
+    timestamp: bool = True
+    rcodesign_bin: str = "rcodesign"
+
+
+@dataclass
+class NotaryConfig:
+    key_id: str = ""
+    issuer_id: str = ""
+    private_key: str = ""
+    rcodesign_bin: str = "rcodesign"
+
+
+def _resolve_rcodesign(configured: str) -> str:
+    if configured and Path(configured).is_file():
+        return configured
+    found = shutil.which(configured or "rcodesign")
+    if not found:
+        raise CrossMacOSError("rcodesign binary not found on PATH")
+    return found
+
+
+def fix_bundle_permissions(bundle_path: Path) -> int:
+    """Recursively restore 0755 on Mach-O binaries and #! scripts inside a bundle."""
+    fixed = 0
+    for root, _dirs, files in os.walk(bundle_path):
+        for fname in files:
+            p = Path(root) / fname
+            if p.is_symlink():
+                continue
+            needs_exec = False
+            if is_macho_file(p):
+                needs_exec = True
+            else:
+                try:
+                    with p.open("rb") as fh:
+                        if fh.read(2) == b"#!":
+                            needs_exec = True
+                except OSError:
+                    continue
+            if needs_exec:
+                mode = stat.S_IMODE(p.stat().st_mode)
+                if (mode & 0o111) != 0o111:
+                    ensure_executable(p)
+                    fixed += 1
+    return fixed
+
+
+def _is_nested_bundle(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink() and path.name.lower().endswith(NESTED_BUNDLE_SUFFIXES)
+
+
+def collect_bottom_up_targets(bundle_path: Path) -> list[Path]:
+    """Return signing targets in strict bottom-up order (inner binaries/bundles before outer)."""
+    root_resolved = bundle_path.resolve()
+    main_exec_dir = root_resolved / "Contents" / "MacOS"
+    nested_bundles: list[Path] = []
+    inner_binaries: list[Path] = []
+
+    for cur_root, dirs, files in os.walk(root_resolved):
+        cur_path = Path(cur_root)
+        for d in dirs:
+            dp = cur_path / d
+            if _is_nested_bundle(dp):
+                nested_bundles.append(dp)
+        for f in files:
+            fp = cur_path / f
+            if fp.is_symlink():
+                continue
+            if not is_macho_file(fp):
+                continue
+            # Main executable in outer Contents/MacOS is signed with the outer bundle itself
+            if fp.parent == main_exec_dir:
+                continue
+            inner_binaries.append(fp)
+
+    # Sort deepest paths first so inner components are always sealed before parents
+    inner_binaries.sort(key=lambda p: (len(p.parts), str(p)), reverse=True)
+    nested_bundles.sort(key=lambda p: (len(p.parts), str(p)), reverse=True)
+
+    # Filter out binaries that are the primary executable of a nested bundle (signed with that bundle)
+    nested_set = set(nested_bundles)
+    standalone_binaries: list[Path] = []
+    for b in inner_binaries:
+        # Keep standalone dylibs/so/helpers; nested bundle main executables get signed when signing their bundle
+        parent_bundle = next((nb for nb in nested_bundles if nb in b.parents), None)
+        if parent_bundle is not None and b.parent == parent_bundle / "Contents" / "MacOS":
+            continue
+        if parent_bundle is not None and parent_bundle.suffix.lower() == ".framework" and b.name == parent_bundle.stem:
+            continue
+        standalone_binaries.append(b)
+
+    ordered: list[Path] = []
+    seen: set[Path] = set()
+    for item in [*standalone_binaries, *nested_bundles, root_resolved]:
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return ordered
+
+
+def _stage_p12(p12_base64: str) -> Path:
+    mask_secret(p12_base64)
+    try:
+        raw = base64.b64decode(p12_base64.strip(), validate=False)
+    except Exception as exc:
+        raise CrossMacOSError(f"Failed to base64-decode p12 certificate: {exc}") from exc
+    if not raw:
+        raise CrossMacOSError("Decoded p12 certificate is empty")
+    sec_dir = Path(tempfile.mkdtemp(prefix="macos-cross-sec-"))
+    os.chmod(sec_dir, 0o700)
+    register_cleanup_path(sec_dir)
+    p12_path = sec_dir / "signing.p12"
+    atomic_write_bytes(p12_path, raw, mode=0o600)
+    return p12_path
+
+
+def _stage_notary_key(cfg: NotaryConfig) -> Path:
+    mask_secret(cfg.private_key)
+    key_text = cfg.private_key.strip()
+    if "BEGIN PRIVATE KEY" not in key_text:
+        try:
+            decoded = base64.b64decode(key_text).decode("utf-8")
+            if "BEGIN PRIVATE KEY" in decoded:
+                key_text = decoded
+        except Exception:
+            pass
+    sec_dir = Path(tempfile.mkdtemp(prefix="macos-cross-notary-"))
+    os.chmod(sec_dir, 0o700)
+    register_cleanup_path(sec_dir)
+    api_json = sec_dir / "asc-api-key.json"
+    payload = {
+        "issuer_id": cfg.issuer_id.strip(),
+        "key_id": cfg.key_id.strip(),
+        "private_key": key_text,
+    }
+    atomic_write_text(api_json, json.dumps(payload), mode=0o600)
+    return api_json
+
+
+def _sign_single(
+    target: Path,
+    *,
+    rcodesign: str,
+    p12_path: Path | None,
+    p12_password: str,
+    hardened_runtime: bool,
+    entitlements_path: str,
+    timestamp: bool,
+    is_outer: bool,
+) -> None:
+    cmd = [rcodesign, "sign"]
+    redact: list[str] = []
+    if p12_path is not None:
+        cmd.extend(["--p12-file", str(p12_path)])
+        if p12_password:
+            mask_secret(p12_password)
+            cmd.extend(["--p12-password", p12_password])
+            redact.append(p12_password)
+        if timestamp:
+            cmd.extend(["--timestamp-url", "http://timestamp.apple.com/ts01"])
+    if hardened_runtime:
+        cmd.extend(["--code-signature-flags", "runtime"])
+    if is_outer and entitlements_path:
+        cmd.extend(["--entitlements-xml-path", entitlements_path])
+    cmd.append(str(target))
+    run_cmd(cmd, redact=redact)
+
+
+def sign_bundle(bundle_path: Path, cfg: SigningConfig) -> None:
+    """Fix executable permissions and sign a macOS bundle bottom-up via rcodesign."""
+    identity = (cfg.identity or "adhoc").strip()
+    if identity.lower() in ("none", "skip", "unsigned"):
+        log(f"Skipping code signing for {bundle_path.name} (codesign-identity={identity})")
+        return
+
+    rcodesign = _resolve_rcodesign(cfg.rcodesign_bin)
+    fixed = fix_bundle_permissions(bundle_path)
+    if fixed:
+        log(f"Restored 0755 executable permissions on {fixed} file(s) inside {bundle_path.name}")
+
+    is_adhoc = identity.lower() in ("adhoc", "-")
+    p12_path: Path | None = None
+    if not is_adhoc:
+        if not cfg.p12_base64:
+            raise CrossMacOSError(
+                f"codesign-identity={identity!r} requires p12-base64 (or use 'adhoc' for ad-hoc signing)"
+            )
+        p12_path = _stage_p12(cfg.p12_base64)
+
+    targets = collect_bottom_up_targets(bundle_path)
+    log(f"Signing {bundle_path.name} bottom-up ({len(targets)} target(s), mode={'adhoc' if is_adhoc else 'developer-id'})")
+    outer = bundle_path.resolve()
+    for target in targets:
+        _sign_single(
+            target,
+            rcodesign=rcodesign,
+            p12_path=p12_path,
+            p12_password=cfg.p12_password,
+            hardened_runtime=cfg.hardened_runtime or (not is_adhoc),
+            entitlements_path=cfg.entitlements_path,
+            timestamp=cfg.timestamp and (not is_adhoc),
+            is_outer=(target == outer),
+        )
+
+
+def sign_artifact(artifact_path: Path, cfg: SigningConfig) -> None:
+    """Sign a standalone artifact (.pkg, .dmg, .xcframework, or single Mach-O)."""
+    identity = (cfg.identity or "adhoc").strip()
+    if identity.lower() in ("none", "skip", "unsigned"):
+        return
+    is_adhoc = identity.lower() in ("adhoc", "-")
+    if is_adhoc and artifact_path.suffix.lower() in (".pkg", ".dmg", ".xcframework"):
+        # Flat .pkg, .dmg, and .xcframework signatures require a Developer ID certificate
+        log(f"Skipping ad-hoc signature on {artifact_path.name} (requires Developer ID certificate)")
+        return
+    rcodesign = _resolve_rcodesign(cfg.rcodesign_bin)
+    p12_path = None if is_adhoc else _stage_p12(cfg.p12_base64)
+    _sign_single(
+        artifact_path,
+        rcodesign=rcodesign,
+        p12_path=p12_path,
+        p12_password=cfg.p12_password,
+        hardened_runtime=False,
+        entitlements_path="",
+        timestamp=cfg.timestamp and (not is_adhoc),
+        is_outer=True,
+    )
+
+
+def notarize_and_staple(artifact_path: Path, cfg: NotaryConfig) -> None:
+    """Submit an artifact (.dmg, .pkg, or .zip) to Apple Notary API and staple the ticket."""
+    if not (cfg.key_id and cfg.issuer_id and cfg.private_key):
+        raise CrossMacOSError(
+            "Notarization requires app-store-connect-key-id, app-store-connect-issuer-id, and app-store-connect-private-key"
+        )
+    rcodesign = _resolve_rcodesign(cfg.rcodesign_bin)
+    api_json = _stage_notary_key(cfg)
+    log(f"Submitting {artifact_path.name} to Apple Notary API (wait + staple)...")
+    run_cmd(
+        [
+            rcodesign,
+            "notary-submit",
+            "--api-key-path",
+            str(api_json),
+            "--wait",
+            "--staple",
+            str(artifact_path),
+        ]
+    )
