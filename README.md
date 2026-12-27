@@ -2,6 +2,7 @@
 
 [![Cross-Compile E2E](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/actions/workflows/test-macos-cross.yml/badge.svg)](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/actions/workflows/test-macos-cross.yml)
 [![Guest Network CI](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/actions/workflows/test-guest-network.yml/badge.svg)](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/actions/workflows/test-guest-network.yml)
+[![Release](https://img.shields.io/github/v/release/owngoal-dev/xcodebuild-linux-action-arm64?display_name=tag)](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Build, sign, notarize, verify, and package Apple apps directly on Linux GitHub Actions runners — with **zero macOS runners**, **zero redistributed Apple SDK files**, and **zero npm dependencies**.
@@ -32,7 +33,7 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@main
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@v1
         with:
           accept-apple-sdk-license: "true"
 
@@ -40,7 +41,7 @@ jobs:
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
 
-      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@main
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@v1
         with:
           app-name: MyApp
           bundle-id: com.example.myapp
@@ -79,7 +80,7 @@ Set `universal: "true"` to merge `arm64-binary` + `x64-binary` via `llvm-lipo` i
 ### Plugins (`.vst3` / `.clap` / `.bundle`), `.xcframework`, Signing & Notarization
 
 ```yaml
-- uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@main
+- uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@v1
   with:
     app-name: MySynth
     bundle-id: com.example.mysynth.vst3
@@ -164,7 +165,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: owngoal-dev/xcodebuild-linux-action-arm64@main
+      - uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
         with:
           prepare-swiftpm: "true"
           command: |
@@ -183,7 +184,7 @@ Your repository is mounted at `/work/workspace` inside the guest, so Linux steps
 
 ```yaml
 - id: xcode
-  uses: owngoal-dev/xcodebuild-linux-action-arm64@main
+  uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
 
 - run: |
     "${{ steps.xcode.outputs.runner }}" \
