@@ -1,21 +1,25 @@
 # xcodebuild-linux-action-arm64
 
-Build, sign, notarize, and package Apple apps on Linux GitHub Actions runners — with **zero macOS runners** and **zero redistributed Apple SDK files**.
+[![Cross-Compile E2E](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/actions/workflows/test-macos-cross.yml/badge.svg)](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/actions/workflows/test-macos-cross.yml)
+[![Guest Network CI](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/actions/workflows/test-guest-network.yml/badge.svg)](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/actions/workflows/test-guest-network.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-This repository provides two complementary capabilities:
+Build, sign, notarize, verify, and package Apple apps directly on Linux GitHub Actions runners — with **zero macOS runners**, **zero redistributed Apple SDK files**, and **zero npm dependencies**.
 
-| Action | Runners | Best For |
+This repository combines two complementary toolchains:
+
+| Entrypoint | Runners | Best For |
 | --- | --- | --- |
-| [`actions/setup`](actions/setup/action.yml) + [`actions/package`](actions/package/action.yml) | `ubuntu-24.04` & `ubuntu-24.04-arm` | Fast native macOS cross-compilation (C/C++/ObjC/CMake/Meson, Rust, Go CGO, Zig), bottom-up `rcodesign` signing, Apple Notary API notarization, UDIF `.dmg`, Flat `.pkg`, `.xcframework`, `.dSYM`, and static artifact verification. |
-| Root [`action.yml`](action.yml) (iDroid) | `ubuntu-24.04-arm` | Full headless Apple `xcodebuild` & `swift test` inside `tiann/iDroid` (Xcode 27.3, `iPhoneOS`, `MacOSX`, `Metal.xctoolchain`, `ictool`, transparent guest networking). |
+| [`actions/setup`](actions/setup/action.yml) + [`actions/package`](actions/package/action.yml) | `ubuntu-24.04` & `ubuntu-24.04-arm` | Fast Linux-native macOS cross-compilation (Rust, Go CGO, C/C++/ObjC via CMake/Meson, Zig), bottom-up `rcodesign` signing, Apple Notary API notarization, pure-Python UDIF `.dmg`, Flat `.pkg`, `.xcframework`, `.dSYM.zip`, `.icns`, and Mach-O/signature verification. |
+| Root [`action.yml`](action.yml) & [`reusable-xcodebuild.yml`](.github/workflows/reusable-xcodebuild.yml) | `ubuntu-24.04-arm` | Full headless Apple `xcodebuild` & `swift test` inside [`tiann/iDroid`](https://github.com/tiann/iDroid) (Xcode 27.3, `iPhoneOS`, `MacOSX`, `Metal.xctoolchain`, `ictool`, transparent guest networking). |
 
 ---
 
 ## 1. Fast Linux Cross-Compile, Sign & Package (`actions/setup` + `actions/package`)
 
-Clean-room, zero-npm-dependency (`node24` + Python stdlib) toolchain with guaranteed `post:` scrubbing of ephemeral staged Apple SDKs and temporary `.p12` / Notary API keys.
+Clean-room `node24` + Python standard library implementation with a guaranteed `post:` hook ([`dist/post.mjs`](dist/post.mjs)) that unconditionally scrubs ephemeral staged Apple SDKs and temporary `.p12` / Notary API keys at job teardown.
 
-### Quickstart (Rust / Go CGO / CMake / Objective-C -> Signed `.app` + `.dmg` + `.pkg`)
+### Quickstart — Rust (Thin Split or Universal `.dmg` + `.pkg` + `.dSYM`)
 
 ```yaml
 jobs:
@@ -49,26 +53,102 @@ jobs:
           build-pkg: "true"
 ```
 
-### What `actions/setup` Provides
+Set `universal: "true"` to merge `arm64-binary` + `x64-binary` via `llvm-lipo` into a single Universal binary instead of thin per-arch packages.
 
-- **On-the-fly Apple CLT SDK** (`MacOSX.sdk` + `libclang_rt.osx.a`): streamed directly from Apple's public Software Update CDN (`accept-apple-sdk-license: "true"`), or loaded from `sdk-archive-url` / `local-sdk-path`. Ephemeral SDK files are automatically scrubbed by `dist/post.mjs` on teardown.
-- **LLVM + `ld64.lld` + `rcodesign` + `codesign` shim**:
-  - `macos-arm64-clang`, `macos-arm64-clang++`, `macos-x86_64-clang`, `macos-x86_64-clang++`, `macos-ld64-{arm64,x86_64}`, `macos-{ar,ranlib,strip,lipo,dsymutil}`
-  - `macos-go-arm64` / `macos-go-x64` (`CGO_ENABLED=1` with automatic `-ldflags=-w` for `__LINKEDIT` hygiene)
-  - `codesign` shim translating common `codesign(1)` invocations to `rcodesign`
-  - Exported env & toolchain files: `SDKROOT`, `MACOSX_SDKROOT`, `CARGO_TARGET_*_LINKER`, `CC_*`, `BINDGEN_EXTRA_CLANG_ARGS_*`, `CMAKE_TOOLCHAIN_MACOS_{ARM64,X64}`, `MESON_CROSS_MACOS_{ARM64,X64}`, `ZIG_MACOS_SDK_ARGS`
+### Other Build Ecosystems (after `actions/setup`)
 
-### What `actions/package` Provides
+- **C / C++ / Objective-C (CMake & Meson)**:
+  ```bash
+  cmake -S . -B build-arm64 -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_MACOS_ARM64" -DCMAKE_BUILD_TYPE=Release
+  cmake --build build-arm64 --parallel
 
-- **Bundles**: `.app`, audio/video plugins (`bundle-type: "plugin"`, e.g. `.vst3` / `.clap` / `.component` / `.bundle`), `.framework`, or pre-built `app-bundle`.
-- **Thin or Universal**: thin split `arm64`/`x64` outputs by default; set `universal: "true"` to merge via `llvm-lipo`.
-- **Icons & Debug Symbols**: pure-Python PNG -> `.icns` encoder, `dsymutil` `.dSYM.zip` extraction, and `llvm-strip -x`.
-- **Signing & Notarization**: recursive `0755` permission fix + strict bottom-up `rcodesign` signing (`adhoc` or Developer ID `.p12` with Hardened Runtime & timestamp) + Apple Notary API (`notarize: "true"`).
-- **Zero-dependency Linux Packagers**:
-  - Pure-Python HFS+ compressed UDIF (`UDZO`) `.dmg` (with `/Applications` symlink, no kernel `mount` required)
-  - Pure-Python Apple Product Archive Flat `.pkg` (`XAR` + `Distribution` + `PackageInfo` + `odc cpio.gz` + `BOMStore`)
-  - Pure-Python `.xcframework` + `.xcframework.zip` + SHA-256 checksum
-- **Built-in Verifier**: validates Mach-O headers/arches, `__LINKEDIT` placement, `LC_CODE_SIGNATURE` bounds + `rcodesign verify`, `Info.plist`, UDIF `koly`/`mish`, XAR/BOM/CPIO, and XCFramework slices.
+  meson setup build-meson --cross-file "$MESON_CROSS_MACOS_ARM64" --buildtype=release
+  meson compile -C build-meson
+  ```
+- **Go CGO (`CGO_ENABLED=1`)**:
+  ```bash
+  # Automatically wires GOOS=darwin, CC/CXX, SDKROOT, and -ldflags=-w (keeps __LINKEDIT final for rcodesign)
+  macos-go-arm64 build -o dist/app-arm64 .
+  macos-go-x64 build -o dist/app-x64 .
+  ```
+- **Zig**:
+  ```bash
+  zig build -Dtarget=aarch64-macos.13.0 -Doptimize=ReleaseFast -- $ZIG_MACOS_SDK_ARGS
+  ```
+
+### Plugins (`.vst3` / `.clap` / `.bundle`), `.xcframework`, Signing & Notarization
+
+```yaml
+- uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@main
+  with:
+    app-name: MySynth
+    bundle-id: com.example.mysynth.vst3
+    version: "1.0.0"
+    bundle-type: "plugin"
+    bundle-extension: ".vst3"
+    arm64-binary: build-arm64/libmysynth.dylib
+    build-dmg: "false"
+    build-pkg: "true" # defaults to /Library/Audio/Plug-Ins/VST3 for .vst3
+    build-xcframework: "true"
+    xcframework-name: MySDK.xcframework
+    xcframework-slices: |
+      build-arm64/libmysynth.dylib;headers=include;platform=macos
+    codesign-identity: "Developer ID Application: Example Inc (TEAMID1234)"
+    p12-base64: ${{ secrets.MACOS_P12_BASE64 }}
+    p12-password: ${{ secrets.MACOS_P12_PASSWORD }}
+    installer-p12-base64: ${{ secrets.MACOS_INSTALLER_P12_BASE64 }}
+    installer-p12-password: ${{ secrets.MACOS_INSTALLER_P12_PASSWORD }}
+    notarize: "true"
+    app-store-connect-key-id: ${{ secrets.ASC_KEY_ID }}
+    app-store-connect-issuer-id: ${{ secrets.ASC_ISSUER_ID }}
+    app-store-connect-private-key: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
+```
+
+### Architecture & Built-in Verification
+
+- **Apple CLT Streaming Fetcher ([`cross_macos/apple_clt.py`](cross_macos/apple_clt.py))**: parses Apple Software Update catalogs, XAR TOC, PBZX, and selective CPIO in pure Python to extract only `MacOSX.sdk` + `libclang_rt.osx.a`. Default `sdk-version: "latest-universal"` picks the newest CLT carrying universal `arm64` + `x86_64` `clang_rt`.
+- **Zero-Mount Linux Packagers**:
+  - **UDIF `.dmg` ([`cross_macos/dmg.py`](cross_macos/dmg.py))**: pure-Python read-only HFS+ filesystem (multi-level Catalog B-tree, symlinks including `/Applications`, `0755` permissions) wrapped in APM + zlib-compressed UDIF (`UDZO`) with CRC-32 `koly`/`mish` tables.
+  - **Flat `.pkg` ([`cross_macos/pkg.py`](cross_macos/pkg.py))**: pure-Python Apple Product Archive (`XAR` v1 + `Distribution` + `PackageInfo` + `odc` `cpio.gz` + `BOMStore` v1 + optional `preinstall`/`postinstall` scripts).
+  - **`.xcframework` ([`cross_macos/xcframework.py`](cross_macos/xcframework.py))** & **`.icns` ([`cross_macos/icns.py`](cross_macos/icns.py))**: pure-Python slice bundler (with `.zip` + SHA-256) and PNG -> ICNS encoder.
+- **Verification ([`cross_macos/verify.py`](cross_macos/verify.py))**: validates Mach-O headers/arches, `__LINKEDIT` final-segment invariant, `LC_CODE_SIGNATURE` embedded `CSMAGIC_EMBEDDED_SIGNATURE` (`0xFADE0CC0`) + `CodeDirectory` (`0xFADE0C02`), `_CodeSignature/CodeResources`, `rcodesign print-signature-info`, `Info.plist`, UDIF `koly`/`mish`, Flat `.pkg` XAR/BOM/CPIO, and `.xcframework` slices.
+- **Local CLI**: every step can also run directly via `python3 -m cross_macos setup|package|verify --help`.
+
+### `actions/setup` Inputs & Outputs
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `accept-apple-sdk-license` | `"false"` | Confirm acceptance of Apple's Xcode & SDKs Agreement to stream `MacOSX.sdk` from Apple CDN. |
+| `sdk-version` | `"latest-universal"` | `"latest-universal"` (newest `arm64+x86_64` CLT), `"latest"`, or major version (`"26"`, `"15"`, `"27"`). |
+| `sdk-cache-dir` | `RUNNER_TEMP/macos-cross-sdk` | Staging directory for `MacOSX.sdk` and `libclang_rt.osx.a`. |
+| `sdk-archive-url` | `""` | Custom `.tar.zst`/`.tar.xz`/`.tar.gz`/`.zip` URL containing `MacOSX.sdk`. |
+| `local-sdk-path` | `""` | Pre-staged local `MacOSX.sdk` directory. |
+| `deployment-target` | `"13.0"` | Default `MACOSX_DEPLOYMENT_TARGET`. |
+| `rcodesign-version` | `"0.29.0"` | `apple-codesign` (`rcodesign`) release version (SHA-256 verified). |
+| `install-codesign-shim` | `"true"` | Put `codesign` shim on `PATH` backed by `rcodesign`. |
+| `scrub-sdk-on-post` | `"true"` | Wipe ephemeral staged SDK directory in `post:` teardown. |
+
+Key outputs & exported env vars: `sdk-path` (`SDKROOT`, `MACOSX_SDKROOT`), `sdk-version`, `clang-rt-path` (`APPLE_CLANG_RT_OSX`), `rcodesign-path`, `codesign-shim-path`, `bin-dir` (added to `PATH`: `macos-{arm64,x86_64}-clang{,++}`, `macos-ld64-{arm64,x86_64}`, `macos-go-{arm64,x64}`, `macos-{ar,ranlib,strip,lipo,dsymutil}`), `cmake-toolchain-{arm64,x64}`, `meson-cross-{arm64,x64}`, `CARGO_TARGET_*_LINKER`, `CC_*`, `BINDGEN_EXTRA_CLANG_ARGS_*`, `ZIG_MACOS_SDK_ARGS`.
+
+### `actions/package` Inputs & Outputs
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `app-name` / `bundle-id` | *(required)* | Bundle/executable stem and reverse-DNS `CFBundleIdentifier`. |
+| `version` / `build-number` / `min-macos-version` | `"1.0.0"` / `version` / `"13.0"` | `Info.plist` version and minimum macOS metadata. |
+| `bundle-type` / `bundle-extension` | `"app"` / auto | `"app"` (`.app`), `"plugin"` (`.vst3`, `.clap`, `.component`, `.bundle`), or `"framework"`. |
+| `arm64-binary` / `x64-binary` / `universal` | `""` / `""` / `"false"` | Input Mach-O binaries; split thin outputs by default or merge via `llvm-lipo`. |
+| `app-bundle` / `resources-dir` / `icon-path` / `info-plist-extra` | `""` | Pre-built bundle input, extra resources, `.png`/`.icns` icon, and extra `Info.plist` keys. |
+| `strip-symbols` / `extract-dsym` | `"true"` / `"false"` | Extract `.dSYM.zip` before `llvm-strip -x`. |
+| `build-dmg` / `dmg-out` | `"true"` / auto | Build pure-Python HFS+ UDIF (`UDZO`) `.dmg`. |
+| `build-pkg` / `pkg-install-location` / `pkg-scripts-dir` | `"false"` / auto / `""` | Build pure-Python Flat `.pkg` installer. |
+| `build-xcframework` / `xcframework-name` / `xcframework-slices` | `"false"` / auto / `""` | Build `.xcframework` + `.zip` + SHA-256 checksum. |
+| `codesign-identity` / `p12-base64` / `p12-password` / `entitlements` / `hardened-runtime` / `timestamp` | `"adhoc"` / `""` / ... | Bottom-up `rcodesign` signing (`"adhoc"`, `"none"`, or Developer ID `.p12`). |
+| `installer-identity` / `installer-p12-base64` / `installer-p12-password` | `""` | Optional Developer ID Installer `.p12` for Flat `.pkg`. |
+| `notarize` / `app-store-connect-{key-id,issuer-id,private-key}` | `"false"` / `""` | Apple Notary API submission + stapling. |
+| `verify` / `out-dir` | `"true"` / `"dist-macos"` | Structural/Mach-O/signature verification and artifact output directory. |
+
+Outputs: `app-path`, `app-paths`, `dmg-paths`, `dmg-arm64-path`, `dmg-x64-path`, `dmg-universal-path`, `pkg-paths`, `dsym-paths`, `xcframework-path`, `xcframework-zip-path`, `xcframework-checksum`.
 
 ---
 
@@ -93,10 +173,10 @@ jobs:
               -clonedSourcePackagesDirPath /work/SourcePackages \
               -disableAutomaticPackageResolution -skipPackageUpdates \
               -skipMacroValidation -skipPackagePluginValidation \
-              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGNING_IDENTITY="" build
 ```
 
-Your repository is mounted at `/work/workspace` inside the guest, so Linux steps (including `actions/package` for signing/DMG/pkg/xcframework) and macOS `xcodebuild` steps share files directly.
+Your repository is mounted at `/work/workspace` inside the guest, so Linux steps (including [`actions/package`](actions/package/action.yml) with `app-bundle:` to sign and package `.dmg`/`.pkg`/`.xcframework`) and macOS `xcodebuild` steps share files directly.
 
 ### Multi-step iDroid Usage
 
@@ -122,8 +202,13 @@ Your repository is mounted at `/work/workspace` inside the guest, so Linux steps
 | `toolchain-tag` | `"toolchain-xcode-27.3"` | Toolchain tag in [Releases](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/releases). |
 | `timeout` | `"1500"` | Timeout in seconds for `command`. |
 
+### Notes
+
+- **iDroid Toolchains** are synced weekly from `MiniMillionaire/macos-image` and published as `zstd` archives in [Releases](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/releases).
+- **iDroid Limitations**: runs headless as `root` on Linux `ext4` (no GPU/WindowServer, APFS `chflags`/`clonefile`, or macOS ACLs). Build with `CODE_SIGNING_ALLOWED=NO` inside iDroid, then sign/package on Linux with `actions/package` (`rcodesign`), `ldid`, or `dpkg-deb`.
+
 ---
 
 ## License
 
-Released under the [MIT License](LICENSE). Zero Apple proprietary binaries or SDK files are committed to or redistributed by this repository; setting `accept-apple-sdk-license: "true"` confirms acceptance of Apple's Xcode and Apple SDKs Agreement.
+Released under the [MIT License](LICENSE). Zero Apple proprietary binaries or SDK files are committed to or redistributed by this repository; setting `accept-apple-sdk-license: "true"` confirms acceptance of the [Apple Xcode and Apple SDKs Agreement](https://www.apple.com/legal/sla/docs/xcode.pdf).
