@@ -302,6 +302,11 @@ def run_package(req: PackageRequest) -> dict[str, str]:
     elif not req.bundle_id and not (req.build_xcframework and not (req.arm64_binary or req.x64_binary or req.app_bundle)):
         raise CrossMacOSError("Both app-name and bundle-id are required")
 
+    if req.app_bundle and (req.resources_dir or req.info_plist_extra):
+        raise CrossMacOSError(
+            "app-bundle cannot be combined with resources-dir or info-plist-extra. "
+            "Add resources and plist entries to the prebuilt bundle before packaging."
+        )
     if req.frameworks_dir and (req.app_bundle or req.bundle_type != "app" or not (req.arm64_binary or req.x64_binary)):
         raise CrossMacOSError("frameworks-dir requires an app built from binaries")
     out_dir = Path(req.out_dir).resolve()
