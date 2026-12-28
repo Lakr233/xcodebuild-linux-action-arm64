@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr
+from io import StringIO
 import os
 import stat
 import subprocess
@@ -244,6 +246,26 @@ class TestStandaloneSignAndNotarize(unittest.TestCase):
 
 
 class TestBinaryPackageMode(unittest.TestCase):
+    def test_prebuilt_bundle_rejects_ignored_inputs_before_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "Demo.app"
+            app.mkdir()
+            out = root / "out"
+            args = [
+                "package", "--app-name", "Demo", "--bundle-id", "org.example.demo",
+                "--app-bundle", str(app), "--out-dir", str(out),
+                "--codesign-identity", "none", "--no-build-dmg", "--no-verify",
+            ]
+            for option in ("--resources-dir", "--info-plist-extra"):
+                with self.subTest(option=option), redirect_stderr(StringIO()) as err:
+                    self.assertEqual(cli_main.main([*args, option, str(root / "extra")]), 1)
+                    self.assertIn("app-bundle", err.getvalue())
+                    self.assertIn(option[2:], err.getvalue())
+                    self.assertFalse(out.exists())
+            self.assertEqual(cli_main.main(args), 0)
+            self.assertTrue((out / "bundle-arm64" / "Demo.app").is_dir())
+
     def test_package_binary_mode_stages_archives_and_notarizes_zip_without_staple(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -47,7 +47,7 @@ inputs:
     required: false
     default: ""
   resources-dir:
-    description: "Optional directory whose contents are copied into Contents/Resources."
+    description: "Optional directory whose contents are copied into Contents/Resources. Incompatible with app-bundle."
     required: false
     default: ""
   frameworks-dir:
@@ -59,7 +59,7 @@ inputs:
     required: false
     default: ""
   info-plist-extra:
-    description: "Optional plist file whose keys are merged into generated Info.plist."
+    description: "Optional plist file whose keys are merged into generated Info.plist. Incompatible with app-bundle."
     required: false
     default: ""
   out-dir:
