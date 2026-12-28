@@ -157,6 +157,10 @@ class TestStandaloneSignAndNotarize(unittest.TestCase):
             self.assertIn("--timestamp-url", captured_cmd)
             self.assertEqual(seen_pw, [("super-secret-password", 0o600)])
 
+            self.assertTrue(p12.is_file())
+            pw = Path(captured_cmd[captured_cmd.index("--p12-password-file") + 1])
+            self.assertFalse(pw.parent.exists())
+
             # Refuses to overwrite existing output unless overwrite=True
             with (
                 patch("cross_macos.signing._resolve_rcodesign", return_value="rcodesign"),

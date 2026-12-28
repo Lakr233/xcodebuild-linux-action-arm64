@@ -237,6 +237,12 @@ class TestWrappers(unittest.TestCase):
         self.assertIn("-syslibroot", args)
         self.assertEqual(args[:8], ["-arch", "arm64", "-syslibroot", "/sdk/MacOSX.sdk", "-platform_version", "macos", "14.0", "15.5"])
 
+    def test_codesign_shim_rejects_implicit_or_named_signing(self) -> None:
+        name = "Developer ID Application: Example"
+        for args in (["--sign", name], ["-s", name], ["--sign=" + name], ["-fs", name], []):
+            with self.subTest(args=args), self.assertRaisesRegex(CrossMacOSError, "ad-hoc"):
+                translate_codesign_args([*args, "--timestamp", "My.app"])
+
     def test_codesign_shim_translation(self) -> None:
         self.assertEqual(
             translate_codesign_args(["-s", "-", "--force", "--options", "runtime", "--entitlements", "ent.plist", "My.app"]),

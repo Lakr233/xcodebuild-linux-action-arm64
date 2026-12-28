@@ -163,7 +163,6 @@ def translate_codesign_args(raw_args: list[str]) -> list[str]:
     identity: str | None = None
     entitlements: str | None = None
     hardened = False
-    timestamp = False
     targets: list[str] = []
 
     i = 0
@@ -180,6 +179,11 @@ def translate_codesign_args(raw_args: list[str]) -> list[str]:
             i += 1
         elif tok in ("-s", "--sign") and i + 1 < len(raw_args):
             identity = raw_args[i + 1]
+            if identity != "-":
+                raise CrossMacOSError(
+                    "codesign shim supports only ad-hoc signing (-s -). "
+                    "Use cross_macos sign with a P12 for Developer ID."
+                )
             i += 2
         elif tok == "--entitlements" and i + 1 < len(raw_args):
             entitlements = raw_args[i + 1]
@@ -188,12 +192,6 @@ def translate_codesign_args(raw_args: list[str]) -> list[str]:
             if "runtime" in raw_args[i + 1].split(","):
                 hardened = True
             i += 2
-        elif tok == "--timestamp":
-            timestamp = True
-            i += 1
-        elif tok.startswith("--timestamp="):
-            timestamp = tok.split("=", 1)[1].lower() not in ("none", "false", "0")
-            i += 1
         elif tok in ("-f", "--force", "--deep", "--strict", "--preserve-metadata=identifier,entitlements,flags"):
             i += 1
         elif tok.startswith("--preserve-metadata=") or tok.startswith("-vv"):
@@ -223,20 +221,24 @@ def translate_codesign_args(raw_args: list[str]) -> list[str]:
         # Ad-hoc re-sign is not removal; report unsupported cleanly
         raise CrossMacOSError("codesign shim: --remove-signature is not supported by rcodesign")
 
+    if identity != "-":
+        raise CrossMacOSError("codesign shim requires explicit ad-hoc signing (-s -)")
     cmd = ["sign"]
     if hardened:
         cmd.extend(["--code-signature-flags", "runtime"])
     if entitlements:
         cmd.extend(["--entitlements-xml-path", entitlements])
-    if timestamp and identity and identity != "-":
-        cmd.extend(["--timestamp-url", "http://timestamp.apple.com/ts01"])
     cmd.append(target)
     return cmd
 
 
 def run_codesign_shim(argv: list[str]) -> int:
     rcodesign = os.environ.get("MACOS_CROSS_RCODESIGN", "rcodesign")
-    sub = translate_codesign_args(argv)
+    try:
+        sub = translate_codesign_args(argv)
+    except CrossMacOSError as exc:
+        print(f"[macos-cross] ERROR: {exc}", file=sys.stderr)
+        return 1
     proc = subprocess.run([rcodesign, *sub], check=False)
     return proc.returncode
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import stat
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 from cross_macos.apple_clt import _http_open, _safe_extract_zip, _sanitize_url_for_log
 from cross_macos.common import CrossMacOSError
-from cross_macos.signing import SigningConfig, sign_artifact
+from cross_macos.signing import NotaryConfig, SigningConfig, notarize_artifact, sign_artifact, sign_bundle
 
 
 class SecurityHardeningTests(unittest.TestCase):
@@ -49,6 +50,62 @@ class SecurityHardeningTests(unittest.TestCase):
             self.assertIn("--p12-password-file", seen_cmds[0])
             self.assertNotIn("--p12-password", seen_cmds[0])
             self.assertNotIn("s3cr3t-pass", " ".join(seen_cmds[0]))
+
+            self.assertTrue(p12.is_file())
+            self.assertFalse(Path(seen_cmds[0][seen_cmds[0].index("--p12-password-file") + 1]).parent.exists())
+
+    @patch("cross_macos.signing._resolve_rcodesign", return_value="rcodesign")
+    def test_inline_credentials_removed_without_action_post(self, _resolve):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "Example.app"
+            app.mkdir()
+            dmg = Path(tmp) / "Example.dmg"
+            dmg.touch()
+            cfg = SigningConfig(identity="developer-id", p12_base64="ZmFrZQ==", p12_password="fake")
+            notary = NotaryConfig(key_id="id", issuer_id="issuer", private_key="fixture")
+
+            for operation, target, config, expected in (
+                (sign_bundle, app, cfg, 2),
+                (sign_artifact, dmg, cfg, 2),
+                (notarize_artifact, dmg, notary, 1),
+            ):
+                for fail in (False, True):
+                    paths = []
+
+                    def run(argv, **kwargs):
+                        for flag in ("--p12-file", "--p12-password-file", "--api-key-path"):
+                            if flag in argv:
+                                path = Path(argv[argv.index(flag) + 1])
+                                self.assertTrue(path.is_file())
+                                paths.append(path)
+                        if fail:
+                            raise OSError("tool failed")
+                        return subprocess.CompletedProcess(argv, 0, "", "")
+
+                    with self.subTest(operation=operation.__name__, fail=fail), patch(
+                        "cross_macos.signing.run_cmd", side_effect=run
+                    ):
+                        if fail:
+                            with self.assertRaisesRegex(OSError, "tool failed"):
+                                operation(target, config)
+                        else:
+                            operation(target, config)
+                        self.assertEqual(len(paths), expected)
+                        for path in paths:
+                            self.assertFalse(path.parent.exists())
+
+    def test_partial_staging_failure_removes_both_directories(self):
+        cfg = SigningConfig(identity="developer-id", p12_base64="ZmFrZQ==", p12_password="fake")
+        with (
+            patch("cross_macos.signing._resolve_rcodesign", return_value="rcodesign"),
+            patch("cross_macos.signing.register_cleanup_path") as register,
+            patch("cross_macos.signing.atomic_write_text", side_effect=OSError("disk full")),
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            sign_artifact(Path("example.dmg"), cfg)
+        self.assertEqual(register.call_count, 2)
+        for call in register.call_args_list:
+            self.assertFalse(call.args[0].exists())
 
     def test_url_scheme_and_log_sanitization(self) -> None:
         self.assertEqual(
