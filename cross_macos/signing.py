@@ -10,6 +10,8 @@ import shutil
 import stat
 import tempfile
 import zipfile
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -157,7 +159,7 @@ def collect_bottom_up_targets(bundle_path: Path) -> list[Path]:
     return ordered
 
 
-def _certificate_path(cfg: SigningConfig) -> Path:
+def _certificate_path(cfg: SigningConfig, stack: ExitStack) -> Path:
     if cfg.p12_file:
         if cfg.p12_base64:
             raise CrossMacOSError("Specify only one of p12-file and p12-base64")
@@ -167,10 +169,10 @@ def _certificate_path(cfg: SigningConfig) -> Path:
         return path
     if not cfg.p12_base64:
         raise CrossMacOSError("Developer ID signing requires p12-file or p12-base64")
-    return _stage_p12(cfg.p12_base64)
+    return _stage_p12(cfg.p12_base64, stack)
 
 
-def _stage_p12(p12_base64: str) -> Path:
+def _stage_p12(p12_base64: str, stack: ExitStack) -> Path:
     mask_secret(p12_base64)
     try:
         raw = base64.b64decode(p12_base64.strip(), validate=False)
@@ -178,7 +180,7 @@ def _stage_p12(p12_base64: str) -> Path:
         raise CrossMacOSError(f"Failed to base64-decode p12 certificate: {exc}") from exc
     if not raw:
         raise CrossMacOSError("Decoded p12 certificate is empty")
-    sec_dir = Path(tempfile.mkdtemp(prefix="macos-cross-sec-"))
+    sec_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="macos-cross-sec-")))
     os.chmod(sec_dir, 0o700)
     register_cleanup_path(sec_dir)
     p12_path = sec_dir / "signing.p12"
@@ -186,7 +188,7 @@ def _stage_p12(p12_base64: str) -> Path:
     return p12_path
 
 
-def _notary_key_path(cfg: NotaryConfig) -> Path:
+def _notary_key_path(cfg: NotaryConfig, stack: ExitStack) -> Path:
     has_inline = bool(cfg.key_id or cfg.issuer_id or cfg.private_key)
     if cfg.api_key_path:
         if has_inline:
@@ -202,10 +204,10 @@ def _notary_key_path(cfg: NotaryConfig) -> Path:
             "Notarization requires app-store-connect-api-key-file or all of "
             "app-store-connect-key-id, app-store-connect-issuer-id, and app-store-connect-private-key"
         )
-    return _stage_notary_key(cfg)
+    return _stage_notary_key(cfg, stack)
 
 
-def _stage_notary_key(cfg: NotaryConfig) -> Path:
+def _stage_notary_key(cfg: NotaryConfig, stack: ExitStack) -> Path:
     mask_secret(cfg.private_key)
     key_text = cfg.private_key.strip()
     if "BEGIN PRIVATE KEY" not in key_text:
@@ -215,7 +217,7 @@ def _stage_notary_key(cfg: NotaryConfig) -> Path:
                 key_text = decoded
         except Exception:
             pass
-    sec_dir = Path(tempfile.mkdtemp(prefix="macos-cross-notary-"))
+    sec_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="macos-cross-notary-")))
     os.chmod(sec_dir, 0o700)
     register_cleanup_path(sec_dir)
     api_json = sec_dir / "asc-api-key.json"
@@ -228,14 +230,26 @@ def _stage_notary_key(cfg: NotaryConfig) -> Path:
     return api_json
 
 
-def _stage_p12_password(p12_password: str) -> Path:
+def _stage_p12_password(p12_password: str, stack: ExitStack) -> Path:
     mask_secret(p12_password)
-    sec_dir = Path(tempfile.mkdtemp(prefix="macos-cross-sec-"))
+    sec_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="macos-cross-sec-")))
     os.chmod(sec_dir, 0o700)
     register_cleanup_path(sec_dir)
     pw_path = sec_dir / "p12.pass"
     atomic_write_text(pw_path, p12_password, mode=0o600)
     return pw_path
+
+
+@contextmanager
+def _signing_files(cfg: SigningConfig, is_adhoc: bool) -> Iterator[tuple[Path | None, Path | None]]:
+    if is_adhoc:
+        yield None, None
+        return
+    # Register each private directory before writing, including on partial staging failures.
+    with ExitStack() as stack:
+        certificate = _certificate_path(cfg, stack)
+        password = _stage_p12_password(cfg.p12_password, stack) if cfg.p12_password else None
+        yield certificate, password
 
 
 def _sign_single(
@@ -277,27 +291,21 @@ def sign_bundle(bundle_path: Path, cfg: SigningConfig) -> None:
         log(f"Restored 0755 executable permissions on {fixed} file(s) inside {bundle_path.name}")
 
     is_adhoc = identity.lower() in ("adhoc", "-")
-    p12_path: Path | None = None
-    p12_pw_file: Path | None = None
-    if not is_adhoc:
-        p12_path = _certificate_path(cfg)
-        if cfg.p12_password:
-            p12_pw_file = _stage_p12_password(cfg.p12_password)
-
-    targets = collect_bottom_up_targets(bundle_path)
-    log(f"Signing {bundle_path.name} bottom-up ({len(targets)} target(s), mode={'adhoc' if is_adhoc else 'developer-id'})")
-    outer = bundle_path.resolve()
-    for target in targets:
-        _sign_single(
-            target,
-            rcodesign=rcodesign,
-            p12_path=p12_path,
-            p12_password_file=p12_pw_file,
-            hardened_runtime=cfg.hardened_runtime or (not is_adhoc),
-            entitlements_path=cfg.entitlements_path,
-            timestamp=cfg.timestamp and (not is_adhoc),
-            is_outer=(target == outer),
-        )
+    with _signing_files(cfg, is_adhoc) as (p12_path, p12_pw_file):
+        targets = collect_bottom_up_targets(bundle_path)
+        log(f"Signing {bundle_path.name} bottom-up ({len(targets)} target(s), mode={'adhoc' if is_adhoc else 'developer-id'})")
+        outer = bundle_path.resolve()
+        for target in targets:
+            _sign_single(
+                target,
+                rcodesign=rcodesign,
+                p12_path=p12_path,
+                p12_password_file=p12_pw_file,
+                hardened_runtime=cfg.hardened_runtime or (not is_adhoc),
+                entitlements_path=cfg.entitlements_path,
+                timestamp=cfg.timestamp and (not is_adhoc),
+                is_outer=(target == outer),
+            )
 
 
 def sign_macho_binary(
@@ -333,23 +341,18 @@ def sign_macho_binary(
             return
         ensure_executable(target)
         rcodesign = _resolve_rcodesign(cfg.rcodesign_bin)
-        p12_path: Path | None = None
-        p12_pw_file: Path | None = None
-        if not is_adhoc:
-            p12_path = _certificate_path(cfg)
-            if cfg.p12_password:
-                p12_pw_file = _stage_p12_password(cfg.p12_password)
-        log(f"Signing standalone Mach-O {target.name} (mode={'adhoc' if is_adhoc else 'developer-id'})")
-        _sign_single(
-            target,
-            rcodesign=rcodesign,
-            p12_path=p12_path,
-            p12_password_file=p12_pw_file,
-            hardened_runtime=cfg.hardened_runtime or (not is_adhoc),
-            entitlements_path=cfg.entitlements_path,
-            timestamp=cfg.timestamp and (not is_adhoc),
-            is_outer=True,
-        )
+        with _signing_files(cfg, is_adhoc) as (p12_path, p12_pw_file):
+            log(f"Signing standalone Mach-O {target.name} (mode={'adhoc' if is_adhoc else 'developer-id'})")
+            _sign_single(
+                target,
+                rcodesign=rcodesign,
+                p12_path=p12_path,
+                p12_password_file=p12_pw_file,
+                hardened_runtime=cfg.hardened_runtime or (not is_adhoc),
+                entitlements_path=cfg.entitlements_path,
+                timestamp=cfg.timestamp and (not is_adhoc),
+                is_outer=True,
+            )
         if verify:
             errors = verify_macho_binary(target, require_signed=True)
             if errors:
@@ -392,18 +395,17 @@ def sign_artifact(artifact_path: Path, cfg: SigningConfig) -> None:
         log(f"Skipping ad-hoc signature on {artifact_path.name} (requires Developer ID certificate)")
         return
     rcodesign = _resolve_rcodesign(cfg.rcodesign_bin)
-    p12_path = None if is_adhoc else _certificate_path(cfg)
-    p12_pw_file = _stage_p12_password(cfg.p12_password) if (p12_path and cfg.p12_password) else None
-    _sign_single(
-        artifact_path,
-        rcodesign=rcodesign,
-        p12_path=p12_path,
-        p12_password_file=p12_pw_file,
-        hardened_runtime=False,
-        entitlements_path="",
-        timestamp=cfg.timestamp and (not is_adhoc),
-        is_outer=True,
-    )
+    with _signing_files(cfg, is_adhoc) as (p12_path, p12_pw_file):
+        _sign_single(
+            artifact_path,
+            rcodesign=rcodesign,
+            p12_path=p12_path,
+            p12_password_file=p12_pw_file,
+            hardened_runtime=False,
+            entitlements_path="",
+            timestamp=cfg.timestamp and (not is_adhoc),
+            is_outer=True,
+        )
 
 
 def notarize_artifact(
@@ -431,21 +433,22 @@ def notarize_artifact(
         raise CrossMacOSError("Apple Notary does not support stapling .zip archives; use staple=False")
 
     rcodesign = _resolve_rcodesign(cfg.rcodesign_bin)
-    api_json = _notary_key_path(cfg)
-    cmd = [
-        rcodesign,
-        "notary-submit",
-        "--api-key-path",
-        str(api_json),
-        "--wait",
-    ]
-    if do_staple:
-        cmd.append("--staple")
-    cmd.append(str(target))
+    with ExitStack() as stack:
+        api_json = _notary_key_path(cfg, stack)
+        cmd = [
+            rcodesign,
+            "notary-submit",
+            "--api-key-path",
+            str(api_json),
+            "--wait",
+        ]
+        if do_staple:
+            cmd.append("--staple")
+        cmd.append(str(target))
 
-    mode_desc = "wait + staple" if do_staple else "wait, no staple"
-    log(f"Submitting {target.name} to Apple Notary API ({mode_desc})...")
-    proc = run_cmd(cmd, check=False, capture=True, timeout=timeout)
+        mode_desc = "wait + staple" if do_staple else "wait, no staple"
+        log(f"Submitting {target.name} to Apple Notary API ({mode_desc})...")
+        proc = run_cmd(cmd, check=False, capture=True, timeout=timeout)
     combined = "\n".join(part for part in (proc.stdout, proc.stderr) if part)
     submission_id: str | None = None
     match = _SUBMISSION_ID_RE.search(combined)
